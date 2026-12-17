@@ -1,12 +1,12 @@
 {
-  "name": "AI: Underground DJ Deck",
-  "short_name": "AIU Deck",
+  "name": "DJ Deck",
+  "short_name": "DJ Deck",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#090b10",
-  "theme_color": "#090b10",
+  "background_color": "#14060A",
+  "theme_color": "#14060A",
   "icons": [
     {
       "src": "./icons/icon-192.png",
@@ -29,7 +29,7 @@
   ],
   "shortcuts": [
     {
-      "name": "Guest Song Request",
+      "name": "Submit a Song",
       "short_name": "Submit",
       "url": "./submit.html",
       "icons": [

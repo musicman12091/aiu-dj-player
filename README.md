@@ -4,7 +4,7 @@
 
 A single-page DJ deck for running live Suno listening parties from a phone or a desktop window (built for a Samsung Galaxy A57 and a Chrome window shared in Discord).
 
-Current version: **v4.0**
+Current version: **v4.1**
 
 **Guest request page:** https://musicman12091.github.io/aiu-dj-player/submit.html (needs the Worker)
 
@@ -133,9 +133,49 @@ Songs play in Suno's own embedded player. The deck does not download, store, or 
 
 | v3.9 | THADEUS playback + visualizer repair | Real tab-audio visualizer; resilient estimated auto-next clock, bounded metadata recovery, sync recovery, pause/restart handling, transition guards, and per-device playback diagnostics. Removes procedural beat fallbacks. |
 | v4.0 | THADEUS-009 | Removes the WebGL/canvas visualizer. Suno embed stays the player (`STREAM_ENABLED` false, no direct-stream warning). Host deck and guest page install as a standalone PWA. Pre-cue, auto-next, and Play Next stay. |
+| v4.1 | ALPHA overhaul | Visible AIU/AUI/"AI: Underground" tags removed (slug, storage keys and Worker header unchanged). Crimson / maroon / blue / gold WCAG AA theme shared through `theme.css`. Header **Reset** opens a confirm dialog; only "Yes, reset" stops playback and clears current + N-1 list, queue, submission and history keys. No autoplay on load or refresh. **Auto-Next** toggle defaults OFF (Pause on End) under the new key `aiu_auto_next_v2`; when ON it stops after the last queued song instead of wrapping. `submit.html` gains a standalone uploader for Suno/YouTube links and .wav/.ogg/.mp3 files with local preview, JSON copy/download and a `SUBMISSION_ENDPOINT` honesty guard. Service-worker cache `aiu-deck-shell-v2`. |
 
 ## Repair verification
 
 `node --test tools/audio-reactivity.test.mjs tools/deck-slots.test.mjs tools/deck-shell.test.mjs tools/worker-resolve-cache.test.mjs` covers the unused audio-feature module, queue slots, the visualizer-free PWA shell, and duration-cache recovery. `tools/verify-visualizer.mjs` runs the shell checks. `tools/verify-auto-next.mjs` still uses puppeteer-core and a locally installed Chromium/Chrome (set `PUPPETEER_RESOLVE_FROM` and `CHROME` as needed). Serve the deck locally for the auto-next test. Browser tests use mocked Suno navigation, never production queue writes. They do not confirm real Suno playback.
 
 Worker 3.4.1 retries cached title-only metadata after 15 seconds; complete duration metadata retains the six-hour cache. This allows subsequent deck length retries to recover instead of repeatedly receiving an incomplete cached result.
+
+## Submission endpoint (submit.html uploader)
+
+`submit.html` declares `const SUBMISSION_ENDPOINT = "";`. While it is empty, **Send to DJ** stays disabled, the page says remote sending needs a backend or drop link, and it never shows a sent/submitted state. Local preview and JSON copy/download work regardless.
+
+To wire it up, set the constant to an HTTPS URL that accepts:
+
+- `POST` `multipart/form-data` with
+  - `payload`: a JSON string (schema below)
+  - `file`: the audio file, only when `payload.source.kind` is `"file"`
+- Reply `2xx` with JSON `{"ok": true, "id": "<your id>"}`. Anything else is shown as "Not sent". The endpoint must allow CORS from `https://musicman12091.github.io`.
+
+```json
+{
+  "schema": "dj-deck.submission/v1",
+  "createdAt": "2026-12-17T06:00:00.000Z",
+  "source": {
+    "kind": "suno | youtube | file",
+    "url": "https://suno.com/song/<uuid> | https://suno.com/s/<code> | https://www.youtube.com/watch?v=<id> | null",
+    "id": "<suno uuid> | s/<code> | <11-char YouTube id> | null",
+    "file": null
+  },
+  "title": "string or null (max 120)",
+  "artist": "string or null (max 80)",
+  "note": "string or null (max 280)",
+  "client": { "page": "submit.html", "endpointConfigured": false }
+}
+```
+
+For files, `source.url` and `source.id` are `null` and `source.file` is `{"name", "sizeBytes", "mimeType" ("audio/wav" | "audio/x-wav" | "audio/ogg" | "audio/mpeg"), "extension" ("wav" | "ogg" | "mp3"), "durationSeconds" (number or null)}`. The client rejects other types, empty files and files over 200 MB, and warns above 25 MB.
+
+## v4.1 verification
+
+```
+node --test tools/audio-reactivity.test.mjs tools/deck-slots.test.mjs tools/deck-shell.test.mjs tools/worker-resolve-cache.test.mjs
+bash tests/run-browser-verify.sh
+```
+
+The browser run serves the repo locally, drives the box's Google Chrome over DevTools on port 9343 (no Playwright install), seeds queue, history and N-1 keys, and checks desktop and 412x915: console/page errors, visible tags, Reset, autoplay, Next, Pause on End, Auto-Next, the uploader and WCAG contrast. Suno embeds are stubbed and the Worker is mocked. Logs, screenshots and results go to `scratch/` (git-ignored). `node tools/build-theme.mjs` regenerates `theme.css` after Tailwind colour classes change.

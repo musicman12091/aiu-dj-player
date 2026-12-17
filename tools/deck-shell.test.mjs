@@ -64,23 +64,23 @@ test('direct stream stays off and the warning banner is not in the page', () => 
 test('both pages link the manifest, Apple web-app metas, and the service worker', () => {
   for (const html of [indexHtml, submitHtml]) {
     assert.match(html, /<link rel="manifest" href="\.\/manifest\.json"\s*\/?>/);
-    assert.match(html, /<meta name="theme-color" content="#090b10"\s*\/?>/);
+    assert.match(html, /<meta name="theme-color" content="#14060A"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"\s*\/?>/);
-    assert.match(html, /<meta name="apple-mobile-web-app-title" content="AIU Deck"\s*\/?>/);
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="DJ Deck"\s*\/?>/);
     assert.match(html, /navigator\.serviceWorker\.register\('\.\/sw\.js'\)/);
   }
 });
 
 test('manifest is a standalone portrait app with installable PNG icons', () => {
-  assert.equal(manifest.name, 'AI: Underground DJ Deck');
-  assert.equal(manifest.short_name, 'AIU Deck');
+  assert.equal(manifest.name, 'DJ Deck');
+  assert.equal(manifest.short_name, 'DJ Deck');
   assert.equal(manifest.start_url, './index.html');
   assert.equal(manifest.scope, './');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.orientation, 'portrait');
-  assert.equal(manifest.background_color, '#090b10');
-  assert.equal(manifest.theme_color, '#090b10');
+  assert.equal(manifest.background_color, '#14060A');
+  assert.equal(manifest.theme_color, '#14060A');
   const anyIcons = manifest.icons.filter((icon) => icon.purpose === 'any');
   assert.deepEqual(anyIcons.map((icon) => icon.sizes).sort(), ['192x192', '512x512']);
   for (const icon of manifest.icons) {
@@ -104,7 +104,41 @@ test('service worker caches the app shell and leaves the Worker and Suno alone',
   assert.match(sw, /addEventListener\('fetch'/);
   assert.equal(sw.includes('aiu-dj-worker.musicman12091.workers.dev'), false);
   assert.equal(sw.includes('suno.com'), false);
-  for (const file of ['index.html', 'submit.html', 'deck-slots.js', 'manifest.json', 'icon-192.png', 'icon-512.png']) {
+  for (const file of ['index.html', 'submit.html', 'submit-uploader.js', 'theme.css', 'deck-slots.js', 'manifest.json', 'icon-192.png', 'icon-512.png']) {
     assert.match(sw, new RegExp(file.replace('.', '\\.')));
   }
+});
+
+test('v4.1: no visible AIU / AUI / "AI: Underground" text in titles, metas, badges or the manifest', () => {
+  const visibleBits = (html) => {
+    const page = outsideCompiledCss(html).replace(/<script[\s\S]*?<\/script>/g, '');
+    const text = page.replace(/<[^>]+>/g, ' ');
+    const attrs = [...page.matchAll(/\s(?:content|title|aria-label|placeholder|alt|value)="([^"]*)"/g)].map((m) => m[1]);
+    return text + ' ' + attrs.join(' ');
+  };
+  for (const html of [indexHtml, submitHtml]) {
+    assert.doesNotMatch(visibleBits(html), /aiu|aui|ai:\s*underground/i);
+  }
+  assert.doesNotMatch(manifest.name + ' ' + manifest.short_name + ' ' + manifest.shortcuts.map((s) => s.name + ' ' + s.short_name).join(' '), /aiu|aui|underground/i);
+  // Routing and storage identifiers are intentionally unchanged.
+  assert.equal(manifest.start_url, './index.html');
+  assert.equal(manifest.scope, './');
+  assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
+});
+
+test('v4.1: shared theme, reset modal, Auto-Next default OFF, standalone uploader config', () => {
+  for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
+  const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
+  for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
+    assert.ok(theme.includes(v), v);
+  }
+  assert.match(indexHtml, /id="btnReset"/);
+  assert.match(indexHtml, /id="resetModal"[^>]*class="hidden/);
+  assert.match(indexHtml, /id="btnResetConfirm"/);
+  assert.match(indexHtml, /let autoAdvance = false;/);
+  assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
+  assert.match(indexHtml, /a\.loop = false;/);
+  assert.match(submitHtml, /^\s*const SUBMISSION_ENDPOINT = "";$/m);
+  assert.match(submitHtml, /href="\.\/index\.html"/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v2';/);
 });

@@ -1,10 +1,13 @@
 /* App shell for the host deck and guest page.
    Same-origin static files only. Requests to aiu-dj-worker and Suno stay
    on the network: this worker does not call respondWith for other origins. */
-const CACHE = 'aiu-deck-shell-v1';
+// v2 (deck v4.1): rebrand + theme. The new name makes activate purge the v1 shell.
+const CACHE = 'aiu-deck-shell-v2';
 const SHELL = [
   './index.html',
   './submit.html',
+  './submit-uploader.js',
+  './theme.css',
   './deck-slots.js',
   './manifest.json',
   './icons/icon-192.png',
@@ -50,7 +53,7 @@ self.addEventListener('fetch', function (event) {
 
   event.respondWith(
     fetch(request).then(function (response) {
-      const shellFile = /\.(html|js|json|png|svg)$/.test(url.pathname) || url.pathname.indexOf('/icons/') !== -1;
+      const shellFile = /\.(html|js|css|json|png|svg)$/.test(url.pathname) || url.pathname.indexOf('/icons/') !== -1;
       if (response && response.ok && shellFile) {
         const copy = response.clone();
         caches.open(CACHE).then(function (cache) {
