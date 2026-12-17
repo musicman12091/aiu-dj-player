@@ -69,7 +69,8 @@ A separate page for party guests. Share it with the deck's **🔗 Copy guest lin
 One screen, top to bottom on a phone. On a wide window the request form sits beside the playlist.
 
 - **Name + 4-digit PIN.** The first person to use a name claims it with their PIN. The phone remembers both, so guests only enter them once. **Switch** signs out. Guests can also just fill them in and submit; that signs them in.
-- **Fetch and Submit** (big button), then a large link field, then an optional note about the song (up to 280 characters). The Worker looks the song up straight away, so guests see the real title and it reaches you with title, artist and length. They can paste a whole Discord message; the first song link is used.
+- **Send a song to the DJ:** a Suno song link, an optional note about the song (up to 280 characters), then **Send to DJ**. The Worker looks the song up straight away, so it reaches you with title, artist and length. YouTube links and audio files are labelled "coming soon" and can't be sent yet (see *Guest submissions* below). A chosen .wav/.ogg/.mp3 file can still be previewed on the guest's own phone.
+- **Guest-only page:** no link, manifest or redirect leads from `submit.html` to the deck, and no developer wording is shown.
 - **Your requests:** a live status for each (sent → waiting for approval → in the playlist #n → playing now → played) and an **Unsubmit** button until it starts playing. Unsubmit needs a second tap within 3 seconds.
 - **Playlist:** Now playing (with who requested it and their note), then every approved song with album art, title, artist, length and who requested it, in its own scrolling box. The counter at the top right shows how many approved songs there are and their total running time ("6 songs · 23 min"; a + means some lengths are unknown). Guests can't reorder anything. Their own songs show **Unsubmit**.
 - **Recently played** underneath. Everything refreshes every 30 seconds.
@@ -107,11 +108,12 @@ Songs play in Suno's own embedded player. The deck does not download, store, or 
 | `audio-reactivity.js` | Unused by the deck after the visualizer was removed. Kept so `tools/audio-reactivity.test.mjs` still runs. |
 | `deck-slots.js` | Now Playing / Pre-cue / Playlist rules, shared with `tools/deck-slots.test.mjs`. |
 | `submit.html` | The guest request page. Same single-file setup. |
-| `manifest.json` | Installable PWA manifest for the deck and the guest page. |
-| `sw.js` | App-shell service worker. Does not cache the Worker API or Suno. |
+| `manifest.json` | Installable PWA manifest for the deck (the guest page does not link it). |
+| `sw.js` | App-shell service worker (cache `aiu-deck-shell-v3`, relative `./` paths). Worker / API requests are network-only and never cached. |
+| `submit-uploader.js` | Guest form helpers: link checks, local file preview (object URLs always released), when **Send to DJ** can be pressed. |
 | `icons/` | PNG icons used by the manifest and Apple touch icon. |
 | `tools/build-css.mjs` | Optional. Regenerates the inline Tailwind CSS (v3.4.17) in both pages after you add or change classes: `node tools/build-css.mjs` |
-| `worker/src/index.js` | The Cloudflare Worker (`/resolve`, `/stream`, `/queue`, `/playlist`, `/submit`, `/inbox`). One file, no dependencies. |
+| `worker/src/index.js` | The Cloudflare Worker (`/resolve`, `/stream`, `/queue`, `/playlist`, `/submit`, `/inbox`; draft 3.5.0 adds `/reset` and an off-by-default `/upload`). One file, no dependencies. Live is still 3.4.1 until it is deployed. |
 | `worker/wrangler.toml` | Worker settings for `wrangler deploy` (KV binding included; the host key is a secret and is never committed). |
 
 ## Version history
@@ -134,6 +136,7 @@ Songs play in Suno's own embedded player. The deck does not download, store, or 
 | v3.9 | THADEUS playback + visualizer repair | Real tab-audio visualizer; resilient estimated auto-next clock, bounded metadata recovery, sync recovery, pause/restart handling, transition guards, and per-device playback diagnostics. Removes procedural beat fallbacks. |
 | v4.0 | THADEUS-009 | Removes the WebGL/canvas visualizer. Suno embed stays the player (`STREAM_ENABLED` false, no direct-stream warning). Host deck and guest page install as a standalone PWA. Pre-cue, auto-next, and Play Next stay. |
 | v4.1 | ALPHA overhaul | Visible AIU/AUI/"AI: Underground" tags removed (slug, storage keys and Worker header unchanged). Crimson / maroon / blue / gold WCAG AA theme shared through `theme.css`. Header **Reset** opens a confirm dialog; only "Yes, reset" stops playback and clears current + N-1 list, queue, submission and history keys. No autoplay on load or refresh. **Auto-Next** toggle defaults OFF (Pause on End) under the new key `aiu_auto_next_v2`; when ON it stops after the last queued song instead of wrapping. `submit.html` gains a standalone uploader for Suno/YouTube links and .wav/.ogg/.mp3 files with local preview, JSON copy/download and a `SUBMISSION_ENDPOINT` honesty guard. Service-worker cache `aiu-deck-shell-v2`. |
+| v4.2 | Guest submit, live Worker | `submit.html` locked to guests: no back link, no manifest link, no JSON copy/download or developer wording. **Send to DJ** posts to the live Worker's `POST /submit` (Suno links). YouTube links and audio files say "coming soon" and can't be sent. Solid crimson **Send to DJ** with a gold border and focus ring; disabled state is muted maroon with #D4C2B8 text (no opacity); **Clear** is dark maroon with a blue outline. Deck **Reset** with a host key now also clears the shared queue and reports what was cleared (uses `POST /reset` when the Worker lists it, otherwise saves the empty queue). Service-worker cache `aiu-deck-shell-v3`; Worker / API requests network-only. Worker draft 3.5.0 (`/reset`, `/upload`) in the repo, not deployed. |
 
 ## Repair verification
 
@@ -141,41 +144,44 @@ Songs play in Suno's own embedded player. The deck does not download, store, or 
 
 Worker 3.4.1 retries cached title-only metadata after 15 seconds; complete duration metadata retains the six-hour cache. This allows subsequent deck length retries to recover instead of repeatedly receiving an incomplete cached result.
 
-## Submission endpoint (submit.html uploader)
+## Guest submissions (Send to DJ)
 
-`submit.html` declares `const SUBMISSION_ENDPOINT = "";`. While it is empty, **Send to DJ** stays disabled, the page says remote sending needs a backend or drop link, and it never shows a sent/submitted state. Local preview and JSON copy/download work regardless.
+**Send to DJ** on `submit.html` uses the live Worker, `https://aiu-dj-worker.musicman12091.workers.dev` (worker 3.4.1):
 
-To wire it up, set the constant to an HTTPS URL that accepts:
+- `POST /submit`, `Content-Type: application/json`, no host key: `{ "url": "<suno link>", "name": "<guest name>", "pin": "<4 digits>", "blurb": "<note, optional, max 280>" }` (body max 4000 bytes).
+- Success: `{ ok: true, id: "sub:…", songUuid, title, artist, durationSeconds, name, owner, newName }`. The page shows **"Sent! Your track is in the queue."**, adds the song to *Your requests* and clears the form. The song waits in the deck's Pending tab for approval.
+- Failures are shown in plain words: duplicate (409 `already_in_queue`), paused (403 `submissions_closed`), wrong or locked PIN (401 / 429), too soon (429 `slow_down`, one request per 15 s per address), Suno not found, or the Worker not answering.
 
-- `POST` `multipart/form-data` with
-  - `payload`: a JSON string (schema below)
-  - `file`: the audio file, only when `payload.source.kind` is `"file"`
-- Reply `2xx` with JSON `{"ok": true, "id": "<your id>"}`. Anything else is shown as "Not sent". The endpoint must allow CORS from `https://musicman12091.github.io`.
+What the live Worker accepts today:
 
-```json
-{
-  "schema": "dj-deck.submission/v1",
-  "createdAt": "2026-12-17T06:00:00.000Z",
-  "source": {
-    "kind": "suno | youtube | file",
-    "url": "https://suno.com/song/<uuid> | https://suno.com/s/<code> | https://www.youtube.com/watch?v=<id> | null",
-    "id": "<suno uuid> | s/<code> | <11-char YouTube id> | null",
-    "file": null
-  },
-  "title": "string or null (max 120)",
-  "artist": "string or null (max 80)",
-  "note": "string or null (max 280)",
-  "client": { "page": "submit.html", "endpointConfigured": false }
-}
+| Input | Status | On the page |
+|---|---|---|
+| Suno song link (`suno.com/song/<uuid>`, `/embed/<uuid>`, `/s/<code>`) | Live | **Send to DJ** enabled |
+| YouTube link | Not accepted by the Worker (`not_suno`) | "YouTube links coming soon — paste a Suno link for now." Send stays disabled. |
+| .wav / .ogg / .mp3 file | No upload route on the live Worker | Local preview only. "Audio file uploads coming soon — paste a Suno link for now." Send stays disabled. |
+
+`submit-uploader.js` keeps these switches in `LIVE = { suno: true, youtube: false, file: false }`. Turn one on only after the Worker accepts it **and** the deck can play it.
+
+**Draft (not deployed): worker 3.5.0** in `worker/src/index.js`, tested offline in `tools/worker-reset-upload.test.mjs`:
+
+- `POST /reset` (header `X-AIU-Host-Key`, body `{ "confirm": "reset-all" }`) empties the saved queue *and* the guest inbox and take-back list, keeping guest names/PINs and the pause switch. Listed in `/health` `endpoints`.
+- `POST /upload` (multipart: `name`, `pin`, `blurb`, `file`), off unless the Worker variable `UPLOADS_ENABLED` is `"true"`. Checks .wav/.ogg/.mp3 extension + MIME and a 20 MB cap (KV values cap at 25 MiB), stores the file for 3 days, and lists it at `GET /uploads` (host key); `GET /audio?id=` serves it back. Uploads stay out of `/inbox` because the deck only plays Suno embeds; it needs a file player and an "uploads" lane before this is switched on, and larger files would need R2 instead of KV.
+
+### Reset and the shared queue
+
+The deck's **Reset → Yes, reset** always clears this device. With a host key it then clears the shared queue and says which happened:
+
+- Worker lists `/reset` (draft 3.5.0): `POST /reset` clears queue, Pending, Playlist, Pre-cue, Now Playing, Played, Failed, waiting guest requests and take-backs on the server.
+- Worker 3.4.1 (live today): saves the empty queue with `POST /queue`. That clears Pending, Playlist, Pre-cue, Now Playing, Played and Failed on the server and in `/playlist`, but not guest requests still waiting in the inbox (the deck can still pull those in), and the status line says so.
+- No host key, wrong key or offline: the status line says only this device was cleared (offline retries when the connection is back).
+
+## Verification (v4.2)
+
 ```
-
-For files, `source.url` and `source.id` are `null` and `source.file` is `{"name", "sizeBytes", "mimeType" ("audio/wav" | "audio/x-wav" | "audio/ogg" | "audio/mpeg"), "extension" ("wav" | "ogg" | "mp3"), "durationSeconds" (number or null)}`. The client rejects other types, empty files and files over 200 MB, and warns above 25 MB.
-
-## v4.1 verification
-
-```
-node --test tools/audio-reactivity.test.mjs tools/deck-slots.test.mjs tools/deck-shell.test.mjs tools/worker-resolve-cache.test.mjs
+node --test tools/*.test.mjs
 bash tests/run-browser-verify.sh
 ```
+
+Network interception is switched on before the first page load. Every non-local request is answered by the mock (Worker), a stub (Suno embeds) or an empty 204, and the run counts any request that got past it (must be 0). It checks that `submit.html` has no route to the deck and no developer wording, that **Send to DJ** posts the right JSON to `/submit` (mocked success and failures), that YouTube and files can't be sent, the button colours, and both deck Reset paths (`/reset` and the empty `/queue`).
 
 The browser run serves the repo locally, drives the box's Google Chrome over DevTools on port 9343 (no Playwright install), seeds queue, history and N-1 keys, and checks desktop and 412x915: console/page errors, visible tags, Reset, autoplay, Next, Pause on End, Auto-Next, the uploader and WCAG contrast. Suno embeds are stubbed and the Worker is mocked. Logs, screenshots and results go to `scratch/` (git-ignored). `node tools/build-theme.mjs` regenerates `theme.css` after Tailwind colour classes change.

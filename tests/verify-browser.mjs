@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Seeded browser verification for the deck and submit.html (v4.1).
+// Seeded browser verification for the deck and submit.html (v4.2).
 // Drives the box's local Google Chrome over the DevTools protocol on port 9343
 // using Node's built-in WebSocket: no Playwright/Puppeteer install.
 // All non-local network is intercepted: Suno embeds get a stub page, the Worker
-// gets a mock, everything else gets an empty 204. Nothing reaches production.
+// gets a mock, everything else gets an empty 204. Nothing reaches production:
+// interception is enabled before the first navigation, and every outbound
+// request the page starts is matched against what was intercepted (leak count).
 // Run through tests/run-browser-verify.sh (server + 90s timeout + cleanup trap).
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -109,7 +111,12 @@ const errors = [];          // console.error, uncaught exceptions, Log errors
 const embedLoads = [];      // every Suno embed URL any frame requested
 const workerCalls = [];     // mock Worker requests
 const externalBlocked = []; // other third-party requests (answered 204)
+const pausedIds = new Set(); // network ids of every request the interceptor answered or continued
+const outbound = new Map();  // non-local http(s) requests the page started (Network domain)
 let phase = 'boot';
+// Mock Worker behaviour + the state a real Worker would hold.
+const mockMode = { submit: 'ok', health: '3.4.1' };
+const mockServer = { tracks: 0, inbox: 0, withdrawn: 0 };
 
 const cors = [
   { name: 'Access-Control-Allow-Origin', value: '*' },
@@ -118,21 +125,43 @@ const cors = [
 ];
 const b64 = (s) => Buffer.from(s).toString('base64');
 
-function mockWorker(url, method) {
+function mockWorker(url, method, postData) {
   const u = new URL(url);
+  const J = (status, obj) => ({ status, body: JSON.stringify(obj) });
   if (method === 'OPTIONS') return { status: 204, body: '' };
-  if (u.pathname === '/queue' && method === 'GET') return { status: 200, body: JSON.stringify({ ok: true, data: null }) };
-  if (u.pathname === '/queue') return { status: 200, body: JSON.stringify({ ok: true, updatedAt: Date.now() }) };
-  if (u.pathname === '/playlist') {
-    return { status: 200, body: JSON.stringify({ ok: true, submissionsOpen: true, nowPlaying: null, queue: [], upNext: [], recent: [], pendingCount: 0 }) };
+  if (u.pathname === '/health') {
+    const endpoints = ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/account/reset'];
+    return J(200, { ok: true, service: 'aiu-dj-worker', version: mockMode.health, endpoints: mockMode.health === '3.5.0' ? endpoints.concat(['/reset']) : endpoints });
   }
-  return { status: 200, body: JSON.stringify({ ok: false, error: 'mock' }) };
+  if (u.pathname === '/queue' && method === 'GET') return J(200, { ok: true, data: null });
+  if (u.pathname === '/queue') {
+    let d = null;
+    try { d = JSON.parse(postData || 'null'); } catch (err) { d = null; }
+    if (d && d.data && Array.isArray(d.data.tracks)) mockServer.tracks = d.data.tracks.length;
+    return J(200, { ok: true, updatedAt: Date.now() });
+  }
+  if (u.pathname === '/reset' && method === 'POST') {
+    mockServer.tracks = 0; mockServer.inbox = 0; mockServer.withdrawn = 0;
+    return J(200, { ok: true, updatedAt: Date.now(), inboxDeleted: 2, uploadsDeleted: 0 });
+  }
+  if (u.pathname === '/inbox' && method === 'GET') return J(200, { ok: true, items: [], withdrawn: [], marker: 0 });
+  if (u.pathname === '/playlist') {
+    return J(200, { ok: true, submissionsOpen: true, inboxOpen: true, nowPlaying: null, upNext: [], recent: [], pendingCount: 0, pendingSongs: [], playedSongs: [] });
+  }
+  if (u.pathname === '/submit' && method === 'POST') {
+    if (mockMode.submit === 'fail409') return J(409, { ok: false, error: 'already_in_queue', where: 'incoming', title: 'Mock Song' });
+    if (mockMode.submit === 'fail500') return { status: 500, body: '<html>upstream exploded</html>' };
+    if (mockMode.submit === 'failOdd') return J(400, { ok: false, error: 'weird_new_code' });
+    return J(200, { ok: true, id: 'sub:mock1', songUuid: '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', title: 'Mock Song', artist: '@Mock', durationSeconds: 120, name: 'Sam', owner: 'sam', newName: true });
+  }
+  return J(200, { ok: false, error: 'mock' });
 }
 
 async function onPaused(m) {
   const p = m.params;
   const url = p.request.url;
   const method = p.request.method;
+  if (p.networkId) pausedIds.add(p.networkId);
   try {
     if (url.startsWith(ORIGIN) || !/^https?:/i.test(url)) {
       await cdp.send('Fetch.continueRequest', { requestId: p.requestId }, m.sessionId);
@@ -142,8 +171,8 @@ async function onPaused(m) {
         responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
         body: b64('<!doctype html><title>Suno embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub embed</body>') }, m.sessionId);
     } else if (/workers\.dev/.test(url)) {
-      workerCalls.push({ phase, method, url });
-      const r = mockWorker(url, method);
+      workerCalls.push({ phase, method, url, headers: p.request.headers || {}, body: p.request.postData || null });
+      const r = mockWorker(url, method, p.request.postData);
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: r.status,
         responseHeaders: cors.concat([{ name: 'Content-Type', value: 'application/json' }]), body: b64(r.body) }, m.sessionId);
     } else {
@@ -169,6 +198,10 @@ async function setupPage() {
   cdp.handlers.add((m) => {
     if (m.sessionId !== sid) return;
     if (m.method === 'Fetch.requestPaused') onPaused(m);
+    else if (m.method === 'Network.requestWillBeSent') {
+      const u = m.params.request.url;
+      if (/^https?:/i.test(u) && !u.startsWith(ORIGIN)) outbound.set(m.params.requestId, { phase, method: m.params.request.method, url: u.slice(0, 120) });
+    }
     else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) {
       errors.push({ phase, kind: 'console.' + m.params.type, text: m.params.args.map((a) => a.value !== undefined ? String(a.value) : a.description || '').join(' ').slice(0, 300) });
     } else if (m.method === 'Runtime.exceptionThrown') {
@@ -470,6 +503,37 @@ async function deckScenario(vp) {
   keys = await evaluate(keysExpr);
   check(G, 'c5 still empty after reload', st.tracks === 0 && !st.np && Object.keys(LEGACY).every((k) => keys[k] === null) && (await evaluate('document.getElementById("countPlayed").textContent.trim()')) === '0', { tracks: st.tracks, np: st.np });
 
+  // (e) Reset with a host key also clears the shared queue (mocked Worker, both capability paths)
+  for (const [mode, expect] of [['3.4.1', 'queue'], ['3.5.0', 'full']]) {
+    phase = G + '/reset-remote-' + mode;
+    mockMode.health = mode;
+    await seed();
+    await evaluate('localStorage.setItem("aiu_host_key", "test-host-key-not-a-secret"); true');
+    await navigate(BASE + 'index.html');
+    await sleep(900);
+    await installProbes();
+    Object.assign(mockServer, { tracks: 8, inbox: 2, withdrawn: 1 });
+    const from = workerCalls.length;
+    await click('#btnReset');
+    await click('#btnResetConfirm');
+    await until('/^Reset: cleared on this device (and|\\.)/.test(document.getElementById("statusText").textContent) && !/Clearing/.test(document.getElementById("statusText").textContent)', 5000);
+    const calls = workerCalls.slice(from).filter((c) => c.method !== 'OPTIONS');
+    const status = await evaluate('document.getElementById("statusText").textContent');
+    st = await evaluate(stateExpr);
+    const health = calls.find((c) => /\/health$/.test(c.url));
+    const wipe = calls.find((c) => c.method === 'POST' && (expect === 'full' ? /\/reset$/.test(c.url) : /\/queue$/.test(c.url)));
+    let wb = null;
+    try { wb = JSON.parse(wipe && wipe.body || 'null'); } catch (err) { wb = null; }
+    const key = wipe ? Object.keys(wipe.headers).find((k) => k.toLowerCase() === 'x-aiu-host-key') : null;
+    const bodyOk = expect === 'full' ? !!(wb && wb.confirm === 'reset-all') : !!(wb && wb.data && wb.data.tracks.length === 0 && wb.data.nowPlaying === null);
+    const serverOk = expect === 'full' ? mockServer.tracks === 0 && mockServer.inbox === 0 && mockServer.withdrawn === 0 : mockServer.tracks === 0 && mockServer.inbox === 2;
+    const textOk = expect === 'full' ? /on the server/.test(status) : /shared queue/.test(status) && /can still arrive/.test(status);
+    check(G, 'e' + (expect === 'full' ? '2' : '1') + ' confirmed Reset with host key, Worker ' + mode + ': local + ' + (expect === 'full' ? 'POST /reset (queue + inbox)' : 'empty POST /queue (queue only; inbox honestly not claimed)'),
+      st.tracks === 0 && !!health && !!wipe && !!key && wipe.headers[key] === 'test-host-key-not-a-secret' && bodyOk && serverOk && textOk,
+      { localTracks: st.tracks, calls: calls.map((c) => c.method + ' ' + new URL(c.url).pathname), server: Object.assign({}, mockServer), status });
+  }
+  mockMode.health = '3.4.1';
+
   // (f) + (a)
   const all = contrast.reduce((a, c) => ({ checked: a.checked + c.checked, min: Math.min(a.min, c.min), minAt: c.min < a.min ? c.minAt : a.minAt, failures: a.failures.concat(c.failures) }), { checked: 0, min: 99, minAt: '', failures: [] });
   check(G, 'f WCAG AA text contrast (4.5:1 normal, 3:1 large) across 4 tabs, dialog, playback, empty state',
@@ -485,6 +549,7 @@ async function submitScenario(vp) {
   await viewport(vp);
   await navigate(BASE + '__seed');
   await evaluate('localStorage.clear(); true');
+  mockMode.submit = 'ok';
   const errBefore = errors.length;
   const posts = () => workerCalls.filter((c) => c.method === 'POST' && c.phase === G).length;
   await navigate(BASE + 'submit.html');
@@ -493,43 +558,52 @@ async function submitScenario(vp) {
   const contrast = [await evaluate('window.__probe.contrast()')];
   const hits = await evaluate('window.__probe.tagScan()');
   check(G, 'b no visible aiu/aui/"AI: Underground"', hits.length === 0, hits.length ? hits : 'title="' + (await evaluate('document.title')) + '"');
-  check(G, 'e0 back link to index.html', await evaluate('document.getElementById("linkBackToDeck").getAttribute("href") === "./index.html"'));
 
-  const setUrl = (u) => evaluate('(() => { const el = document.getElementById("upUrl"); el.value = ' + JSON.stringify(u) + '; el.dispatchEvent(new Event("input", { bubbles: true })); const p = window.__submitPage.payload(); return { ok: !!p, kind: p && p.source.kind, url: p && p.source.url, status: document.getElementById("upStatus").className, msg: document.getElementById("upStatus").textContent, copy: !document.getElementById("upCopy").disabled, send: !document.getElementById("upSend").disabled }; })()');
-  const valid = [
-    ['https://suno.com/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', 'suno'],
-    ['suno.com/s/AbCd1234', 'suno'],
-    ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'youtube'],
-    ['https://youtu.be/dQw4w9WgXcQ', 'youtube'],
-    ['https://m.youtube.com/shorts/dQw4w9WgXcQ', 'youtube'],
-    ['https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=x', 'youtube']
-  ];
-  const vOut = [];
-  for (const [u, kind] of valid) { const r = await setUrl(u); vOut.push(r.ok && r.kind === kind && r.status === 'theme-ok' && r.copy && !r.send); }
-  check(G, 'e1 accepts valid Suno + YouTube links (6/6), Send stays disabled', vOut.every(Boolean), vOut.filter(Boolean).length + '/' + vOut.length);
-  const invalid = ['https://evil.example/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', 'javascript:alert(1)', 'https://suno.com/playlist/abc', 'https://suno.com/song/not-a-uuid',
-    'https://www.youtube.com/watch?v=short', 'https://www.youtube.com/playlist?list=PL123', 'ftp://suno.com/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', 'https://suno.com.evil.example/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b'];
+  // (b) nothing on the page leads back to the deck
+  const routes = await evaluate('(() => { const here = new URL(".", location.href).href; const bad = []; for (const el of document.querySelectorAll("[href],[src],[action],[formaction],[data-href]")) { for (const a of ["href", "src", "action", "formaction", "data-href"]) { const v = el.getAttribute(a); if (v == null) continue; let u; try { u = new URL(v, location.href); } catch (e) { continue; } if (/index\\.html$/i.test(u.pathname) || u.href === here || u.href === location.origin + "/" || v === "./" || v === "/" || v === ".") bad.push(el.tagName + " " + a + "=" + v); } } return { bad, manifest: !!document.querySelector("link[rel=manifest]"), refresh: !!document.querySelector("meta[http-equiv=refresh i]"), anchors: document.querySelectorAll("a[href]").length, backLink: !!document.getElementById("linkBackToDeck") }; })()');
+  check(G, 'e0 no route to index.html / ./ / deck (links, manifest, refresh, back link)',
+    routes.bad.length === 0 && !routes.manifest && !routes.refresh && !routes.backLink, routes);
+
+  // (c) no developer wording anywhere a guest can see or hear
+  const jargonExpr = '(() => { const re = /json|payload|backend|endpoint|SUBMISSION_ENDPOINT/i; const hits = []; if (re.test(document.body.innerText)) hits.push("text: " + document.body.innerText.match(re)[0]); for (const el of document.querySelectorAll("*")) { for (const a of ["title", "aria-label", "placeholder", "alt", "aria-description", "value"]) { const v = el.getAttribute(a); if (v && re.test(v)) hits.push(a + ": " + v.slice(0, 60)); } } if (re.test(document.title)) hits.push("title"); return hits; })()';
+  let jargon = await evaluate(jargonExpr);
+  check(G, 'e1 no visible JSON / payload / backend / SUBMISSION_ENDPOINT (idle)', jargon.length === 0, jargon.length ? jargon : 'none');
+
+  const state = '(() => { const i = document.getElementById("upLinkInfo"); const s = document.getElementById("upSend"); return { info: i.className, msg: i.textContent, send: !s.disabled }; })()';
+  const setUrl = (u) => evaluate('(() => { const el = document.getElementById("upUrl"); el.value = ' + JSON.stringify(u) + '; el.dispatchEvent(new Event("input", { bubbles: true })); return ' + state + '; })()');
+  const suno = ['https://suno.com/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', 'suno.com/s/AbCd1234', 'https://suno.com/embed/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b'];
+  const sOut = [];
+  for (const u of suno) { const r = await setUrl(u); sOut.push(r.info === 'theme-ok' && r.send); }
+  check(G, 'e2 Suno song links (3/3) enable Send to DJ', sOut.every(Boolean), sOut.filter(Boolean).length + '/' + sOut.length);
+  const yt = ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ', 'https://m.youtube.com/shorts/dQw4w9WgXcQ', 'https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=x'];
+  const yOut = [];
+  for (const u of yt) { const r = await setUrl(u); yOut.push(!r.send && r.msg === 'YouTube links coming soon — paste a Suno link for now.'); }
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  check(G, 'e3 YouTube links (4/4) say "coming soon" and keep Send disabled (Worker is Suno-only)', yOut.every(Boolean), yOut.filter(Boolean).length + '/' + yOut.length);
+  const invalid = ['https://evil.example/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', 'javascript:alert(1)', 'https://suno.com/playlist/abc', 'https://suno.com/song/not-a-uuid', 'ftp://example.com/x', 'https://suno.com.evil.example/song/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b'];
   const iOut = [];
-  for (const u of invalid) { const r = await setUrl(u); iOut.push(!r.ok && r.status === 'theme-err' && !r.copy && !r.send); }
-  contrast.push(await evaluate('window.__probe.contrast()')); // error state visible
-  check(G, 'e2 rejects invalid / foreign / playlist links (8/8)', iOut.every(Boolean), iOut.filter(Boolean).length + '/' + iOut.length);
+  for (const u of invalid) { const r = await setUrl(u); iOut.push(r.info === 'theme-err' && !r.send && !/json|payload|backend/i.test(r.msg)); }
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  check(G, 'e4 rejects foreign / playlist / malformed links (6/6) in plain words', iOut.every(Boolean), iOut.filter(Boolean).length + '/' + iOut.length);
   await setUrl('');
 
-  // Real files through the file picker
+  // Real files: local preview only, labelled "coming soon", never sendable
   const { root } = await S('DOM.getDocument', { depth: 0 });
   const { nodeId } = await S('DOM.querySelector', { nodeId: root.nodeId, selector: '#upFile' });
   const pick = async (name) => {
     await S('DOM.setFileInputFiles', { nodeId, files: [resolve(repo, 'scratch/fixtures/' + name)] });
     await sleep(250);
-    return evaluate('(() => { const p = window.__submitPage.payload(); const a = document.getElementById("upPreview"); return { ok: !!p, mime: p && p.source.file.mimeType, ext: p && p.source.file.extension, status: document.getElementById("upStatus").className, src: a.getAttribute("src") || "", paused: a.paused, loop: a.loop, live: window.__submitPage.liveObjectUrls(), send: !document.getElementById("upSend").disabled }; })()');
+    return evaluate('(() => { const a = document.getElementById("upPreview"); return { info: document.getElementById("upFileInfo").className, src: a.getAttribute("src") || "", paused: a.paused, loop: a.loop, live: window.__submitPage.liveObjectUrls, send: !document.getElementById("upSend").disabled, soon: document.getElementById("upFileNote").textContent.trim(), soonVisible: window.__probe.visible(document.getElementById("upFileNote")) }; })()');
   };
   const fileOut = {};
   let prevSrc = '';
   let revokedOnReplace = true;
+  let soon = null;
   for (const f of ['tone.wav', 'tone.ogg', 'tone.mp3']) {
     if (!existsSync(resolve(repo, 'scratch/fixtures/' + f))) { fileOut[f] = 'fixture missing'; continue; }
     const r = await pick(f);
-    fileOut[f] = r.ok && r.status !== 'theme-err' && /^blob:/.test(r.src) && r.paused && !r.loop && r.live === 1 && !r.send ? r.mime : 'FAIL ' + JSON.stringify(r);
+    soon = r;
+    fileOut[f] = r.info !== 'theme-err' && /^blob:/.test(r.src) && r.paused && !r.loop && r.live === 1 && !r.send ? 'preview' : 'FAIL ' + JSON.stringify(r);
     if (prevSrc) {
       phase = G + '/probe-revoked-fetch';
       const gone = await evaluate('fetch(' + JSON.stringify(prevSrc) + ').then(() => false, () => true)');
@@ -539,62 +613,116 @@ async function submitScenario(vp) {
     }
     prevSrc = r.src;
   }
-  const meta = await until('(() => { const p = window.__submitPage.payload(); return p && p.source.file && p.source.file.durationSeconds > 0; })()', 3000);
-  contrast.push(await evaluate('window.__probe.contrast()')); // file ready + preview
-  await evaluate('document.getElementById("uploaderCard").scrollIntoView({ block: "start" })');
-  await shot('submit-' + vp + '-file-ready');
-  check(G, 'e3 accepts real .wav/.ogg/.mp3 files with local preview (no autoplay/loop)', Object.values(fileOut).every((v) => /^audio\//.test(v)), fileOut);
-  check(G, 'e4 previous preview URL revoked on replacement (1 live object URL max)', revokedOnReplace && prevSrc !== '', { revokedOnReplace, durationRead: meta });
+  const withLink = await setUrl(suno[0]);
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  await evaluate('document.getElementById("submitForm").scrollIntoView({ block: "start" })');
+  await shot('submit-' + vp + '-file-soon');
+  check(G, 'e5 .wav/.ogg/.mp3 preview locally (no autoplay/loop); Send stays disabled, even with a Suno link added',
+    Object.values(fileOut).every((v) => v === 'preview') && !withLink.send, Object.assign({}, fileOut, { sendWithLinkAndFile: withLink.send }));
+  check(G, 'e6 file option labelled "Audio file uploads coming soon — paste a Suno link for now."',
+    soon && soon.soonVisible && soon.soon === 'Audio file uploads coming soon — paste a Suno link for now.', soon && soon.soon);
+  check(G, 'e7 previous preview URL revoked on replacement (1 live object URL max)', revokedOnReplace && prevSrc !== '', { revokedOnReplace });
 
-  // Download + copy the JSON payload
-  for (const f of readdirSync(downloads)) rmSync(join(downloads, f), { force: true });
-  await click('#upDownload');
-  let dl = null;
-  for (let i = 0; i < 30 && !dl; i++) { const f = readdirSync(downloads).filter((n) => n.endsWith('.json')); if (f.length) dl = f[0]; else await sleep(100); }
-  let dlOk = false;
-  if (dl) { try { const j = JSON.parse(readFileSync(join(downloads, dl), 'utf8')); dlOk = j.schema === 'dj-deck.submission/v1' && j.source.kind === 'file' && j.source.file.sizeBytes > 0; } catch (err) { dlOk = false; } }
-  await click('#upCopy');
-  const copyMsg = await evaluate('document.getElementById("upStatus").textContent');
-  check(G, 'e5 JSON payload downloads (schema dj-deck.submission/v1) and Copy reports honestly', dlOk && /copied|Copy is blocked/.test(copyMsg), { download: dl, copy: copyMsg });
+  // Forced clicks on a disabled Send (file / YouTube) never reach the Worker
+  const forced = await evaluate('(async () => { const btn = document.getElementById("upSend"); const out = {}; btn.disabled = false; btn.click(); await new Promise((r) => setTimeout(r, 150)); out.file = document.getElementById("upStatus").textContent; document.getElementById("upFile").value = ""; document.getElementById("upFile").dispatchEvent(new Event("change")); const u = document.getElementById("upUrl"); u.value = "https://youtu.be/dQw4w9WgXcQ"; u.dispatchEvent(new Event("input")); btn.disabled = false; btn.click(); await new Promise((r) => setTimeout(r, 150)); out.youtube = document.getElementById("upStatus").textContent; out.liveAfterRemove = window.__submitPage.liveObjectUrls; return out; })()');
+  check(G, 'e8 forced Send with a file or a YouTube link sends nothing (0 POSTs, no 400/415) and explains plainly',
+    posts() === 0 && /Audio file uploads coming soon/.test(forced.file) && /YouTube links coming soon/.test(forced.youtube) && forced.liveAfterRemove === 0, Object.assign({ posts: posts() }, forced));
 
-  // Invalid real files
+  // Bad files and MIME / size guards
   const bad = {};
-  for (const f of ['notes.txt', 'tone.flac']) { const r = await pick(f); bad[f] = !r.ok && r.status === 'theme-err' && r.src === '' && r.live === 0; }
-  check(G, 'e6 rejects .txt and .flac picks (and releases the old preview)', Object.values(bad).every(Boolean), bad);
-
-  // MIME variants + size guards through the same change handler (DataTransfer)
-  const mimeCases = await evaluate('(() => { const put = (name, type, size) => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(size === undefined ? 64 : size)], name, { type })); const el = document.getElementById("upFile"); el.files = dt.files; el.dispatchEvent(new Event("change", { bubbles: true })); const p = window.__submitPage.payload(); return { ok: !!p, status: document.getElementById("upStatus").className, msg: document.getElementById("upStatus").textContent }; };' +
+  for (const f of ['notes.txt', 'tone.flac']) { const r = await pick(f); bad[f] = r.info === 'theme-err' && r.src === '' && r.live === 0 && !r.send; }
+  const mimeCases = await evaluate('(() => { const put = (name, type, size) => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(size === undefined ? 64 : size)], name, { type })); const el = document.getElementById("upFile"); el.files = dt.files; el.dispatchEvent(new Event("change", { bubbles: true })); const i = document.getElementById("upFileInfo"); return { ok: i.className !== "theme-err", msg: i.textContent }; };' +
     'const r = {}; r.wav = put("a.wav", "audio/wav").ok; r.xwav = put("b.wav", "audio/x-wav").ok; r.ogg = put("c.ogg", "audio/ogg").ok; r.mpeg = put("d.mp3", "audio/mpeg").ok;' +
-    'r.rejectMp3AsVideo = !put("e.mp3", "video/mp4").ok; r.rejectWavNoMime = !put("f.wav", "").ok; r.rejectExeAsAudio = !put("g.exe", "audio/mpeg").ok; r.rejectOggAsMpeg = !put("h.ogg", "audio/mpeg").ok; r.rejectEmpty = !put("i.mp3", "audio/mpeg", 0).ok;' +
-    'const big = put("big.mp3", "audio/mpeg", 26 * 1024 * 1024); r.warnOver25MB = big.ok && big.status === "theme-notice" && /Large file/.test(big.msg);' +
+    'r.rejectMp3AsVideo = !put("e.mp3", "video/mp4").ok; r.rejectWavNoMime = !put("f.wav", "").ok; r.rejectExeAsAudio = !put("g.exe", "audio/mpeg").ok; r.rejectEmpty = !put("i.mp3", "audio/mpeg", 0).ok;' +
+    'const big = put("big.mp3", "audio/mpeg", 26 * 1024 * 1024); r.warnOver25MB = big.ok && /Large file/.test(big.msg);' +
     'const v = window.__submitPage.validateFile({ name: "huge.wav", type: "audio/wav", size: 250 * 1024 * 1024 }); r.rejectOver200MB = !v.ok && /limit/.test(v.error); return r; })()');
-  check(G, 'e7 MIME variants (audio/wav, audio/x-wav, audio/ogg, audio/mpeg) + mismatches + size warnings', Object.values(mimeCases).every(Boolean), mimeCases);
-  contrast.push(await evaluate('window.__probe.contrast()')); // size warning visible
+  check(G, 'e9 rejects .txt/.flac picks; MIME variants + mismatches + size guards', Object.values(bad).every(Boolean) && Object.values(mimeCases).every(Boolean), Object.assign({}, bad, mimeCases));
+  jargon = await evaluate(jargonExpr);
+  check(G, 'e10 no visible JSON / payload / backend after file + error states', jargon.length === 0, jargon.length ? jargon : 'none');
 
-  // Honesty guard with SUBMISSION_ENDPOINT = ""
-  const honesty = await evaluate('(async () => { const btn = document.getElementById("upSend"); const before = { disabled: btn.disabled, endpoint: window.__submitPage.endpoint(), notice: window.__probe.visible(document.getElementById("upEndpointNotice")), noticeText: document.getElementById("upEndpointNotice").textContent.trim() };' +
-    'btn.disabled = false; btn.click(); await new Promise((r) => setTimeout(r, 200)); const msg = document.getElementById("upStatus").textContent; const body = document.body.innerText; return Object.assign(before, { forcedClickMsg: msg, fakeSuccess: /\\bSubmitted\\b|^Sent\\b|Sent\\. /m.test(body) }); })()');
-  await sleep(200);
-  check(G, 'e8 empty SUBMISSION_ENDPOINT: Send disabled, notice shown, forced click sends nothing and never claims success',
-    honesty.endpoint === '' && honesty.disabled && honesty.notice && /Not sent/.test(honesty.forcedClickMsg) && !honesty.fakeSuccess && posts() === 0,
-    { endpoint: honesty.endpoint, disabled: honesty.disabled, notice: honesty.noticeText, afterForcedClick: honesty.forcedClickMsg, postsSent: posts() });
+  // Clear empties the form and releases the preview
+  await S('DOM.setFileInputFiles', { nodeId, files: [resolve(repo, 'scratch/fixtures/tone.wav')] });
+  await sleep(150);
+  await setUrl(suno[0]);
+  await click('#upClear');
+  const cleared = await evaluate('({ url: document.getElementById("upUrl").value, file: document.getElementById("upFile").files.length, live: window.__submitPage.liveObjectUrls, send: !document.getElementById("upSend").disabled, draft: localStorage.getItem("aiu_submit_draft_v1") })');
+  check(G, 'e11 Clear empties link, file and preview; Send disabled again', cleared.url === '' && cleared.file === 0 && cleared.live === 0 && !cleared.send && cleared.draft === null, cleared);
 
-  // Unload releases the preview URL
+  // Button colours: explicit, never opacity-dimmed (pointer moved off so no hover state)
+  await S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await sleep(80);
+  const styles = await evaluate('(() => { const s = document.getElementById("upSend"); const c = document.getElementById("upClear"); const pick = (el) => { const cs = getComputedStyle(el); return { bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor, opacity: cs.opacity }; }; const off = pick(s); s.disabled = false; const on = pick(s); s.disabled = true; let focus = ""; for (const sh of document.styleSheets) { try { for (const r of sh.cssRules) if (r.selectorText === ".btn-send:focus-visible") focus = r.style.outline; } catch (e) {} } return { on, off, clear: pick(c), focus }; })()');
+  const rgb = (c) => (c.match(/\d+/g) || []).slice(0, 3).map(Number);
+  const offRatio = ratio(rgb(styles.off.color), rgb(styles.off.bg));
+  check(G, 'e12 Send #C81E3A/#FFFFFF + gold #F5C451 border/focus; disabled muted maroon #D4C2B8 (opacity 1); Clear dark maroon + #3B82F6 outline',
+    styles.on.bg === 'rgb(200, 30, 58)' && styles.on.color === 'rgb(255, 255, 255)' && styles.on.border === 'rgb(245, 196, 81)' && styles.on.opacity === '1' &&
+    styles.off.color === 'rgb(212, 194, 184)' && styles.off.opacity === '1' && offRatio >= 4.5 && /245, 196, 81|#f5c451/i.test(styles.focus) &&
+    styles.clear.border === 'rgb(59, 130, 246)' && styles.clear.bg === 'rgb(42, 11, 20)' && styles.clear.opacity === '1',
+    Object.assign({ disabledContrast: offRatio.toFixed(2) + ':1' }, styles));
+
+  // (d) mocked live send: POST {worker}/submit, JSON, no host key
+  await evaluate('(() => { const n = document.getElementById("inName"); n.value = "Sam"; const p = document.getElementById("inPin"); p.value = "1234"; return true; })()');
+  await setUrl(suno[0]);
+  await evaluate('(() => { const n = document.getElementById("upNote"); n.value = "Listen for the bridge"; n.dispatchEvent(new Event("input")); return true; })()');
+  const before = workerCalls.length;
+  await click('#upSend');
+  await until('document.getElementById("upStatus").textContent.indexOf("Sent!") === 0', 4000);
+  const sent = workerCalls.slice(before).filter((c) => c.method === 'POST');
+  const call = sent[0] || {};
+  let body = null;
+  try { body = JSON.parse(call.body || 'null'); } catch (err) { body = null; }
+  const okView = await evaluate('({ status: document.getElementById("upStatus").className, title: document.getElementById("upStatus").querySelector("p") && document.getElementById("upStatus").querySelector("p").textContent, all: document.getElementById("upStatus").textContent, mine: document.getElementById("mineList").textContent, mineShown: !document.getElementById("mineBox").classList.contains("hidden"), url: document.getElementById("upUrl").value })');
+  const hdr = call.headers || {};
+  const ct = Object.keys(hdr).find((k) => k.toLowerCase() === 'content-type');
+  const hk = Object.keys(hdr).find((k) => k.toLowerCase() === 'x-aiu-host-key');
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  await shot('submit-' + vp + '-sent');
+  check(G, 'e13 mocked send hits POST https://aiu-dj-worker.musicman12091.workers.dev/submit with JSON {url,name,pin,blurb}, no host key',
+    sent.length === 1 && call.url === 'https://aiu-dj-worker.musicman12091.workers.dev/submit' && ct && /application\/json/.test(hdr[ct]) && !hk &&
+    body && body.url === suno[0] && body.name === 'Sam' && body.pin === '1234' && body.blurb === 'Listen for the bridge' && Object.keys(body).length === 4,
+    { posts: sent.length, url: call.url, contentType: ct && hdr[ct], hostKeyHeader: !!hk, body: body && Object.assign({}, body, { pin: body.pin ? '••••' : body.pin }) });
+  check(G, 'e14 success shows "Sent! Your track is in the queue." and lists the song under Your requests',
+    okView.title === 'Sent! Your track is in the queue.' && okView.status === 'theme-ok' && okView.mineShown && /Mock Song/.test(okView.mine) && okView.url === '', okView);
+
+  // (d) mocked failures: plain words, no codes or developer terms
+  const failView = async (mode) => {
+    mockMode.submit = mode;
+    phase = G + '/mock-failure';
+    await setUrl(suno[1]);
+    await sleep(80);
+    await click('#upSend');
+    await until('document.getElementById("upStatus").className === "theme-err"', 4000);
+    return evaluate('({ status: document.getElementById("upStatus").className, text: document.getElementById("upStatus").textContent })');
+  };
+  const f409 = await failView('fail409');
+  const f500 = await failView('fail500');
+  const fOdd = await failView('failOdd');
+  mockMode.submit = 'ok';
+  phase = G;
+  const plain = (v) => v.status === 'theme-err' && v.text.length > 10 && !/json|payload|backend|endpoint|\b[45]\d\d\b|\{|error|undefined|null/i.test(v.text);
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  check(G, 'e15 mocked failures (409 duplicate, 500 non-JSON, unknown error) show plain error text',
+    plain(f409) && /already waiting/.test(f409.text) && plain(f500) && plain(fOdd), { dup: f409.text, server: f500.text, unknown: fOdd.text });
+  jargon = await evaluate(jargonExpr);
+  check(G, 'e16 no visible JSON / payload / backend after send + failures', jargon.length === 0, jargon.length ? jargon : 'none');
+
+  // Unload releases a preview URL
   await S('DOM.setFileInputFiles', { nodeId, files: [resolve(repo, 'scratch/fixtures/tone.wav')] });
   await sleep(200);
   phase = G + '/probe-revoked-fetch';
-  const unload = await evaluate('(async () => { const src = document.getElementById("upPreview").getAttribute("src"); window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })); const gone = await fetch(src).then(() => false, () => true); return { had: /^blob:/.test(src), live: window.__submitPage.liveObjectUrls(), revoked: gone }; })()');
+  const unload = await evaluate('(async () => { const src = document.getElementById("upPreview").getAttribute("src"); window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })); const gone = await fetch(src).then(() => false, () => true); return { had: /^blob:/.test(src), live: window.__submitPage.liveObjectUrls, revoked: gone }; })()');
   await sleep(50);
   phase = G;
-  check(G, 'e9 pagehide/unload revokes the preview object URL', unload.had && unload.live === 0 && unload.revoked, unload);
+  check(G, 'e17 pagehide/unload revokes the preview object URL', unload.had && unload.live === 0 && unload.revoked, unload);
 
   const all = contrast.reduce((a, c) => ({ checked: a.checked + c.checked, min: Math.min(a.min, c.min), minAt: c.min < a.min ? c.minAt : a.minAt, failures: a.failures.concat(c.failures) }), { checked: 0, min: 99, minAt: '', failures: [] });
-  check(G, 'f WCAG AA text contrast across idle, error, ready and warning states', all.failures.length === 0, { textNodesChecked: all.checked, minRatio: all.min, minAt: all.minAt, failures: all.failures.slice(0, 6) });
-  // The test's own fetch() of a revoked blob: URL must fail; Chrome logs that
-  // failure. Those probe-only lines are listed separately, not counted as app errors.
-  const probeOnly = errors.slice(errBefore).filter((e) => /probe-revoked-fetch$/.test(e.phase) && /blob:/.test(e.text));
+  check(G, 'f WCAG AA text contrast across idle, coming-soon, error, file, sent and failure states', all.failures.length === 0, { textNodesChecked: all.checked, minRatio: all.min, minAt: all.minAt, failures: all.failures.slice(0, 6) });
+  // Expected, test-made noise listed separately: the test's own fetch() of a revoked blob: URL, and
+  // Chrome's network log line for each deliberately failing mocked /submit (409, 500, 400).
+  const probeOnly = errors.slice(errBefore).filter((e) => (/probe-revoked-fetch$/.test(e.phase) && /blob:/.test(e.text)) ||
+    (/mock-failure$/.test(e.phase) && e.kind === 'log.network' && /status of (409|500|400) .*workers\.dev\/submit$/.test(e.text)));
   const mine = errors.slice(errBefore).filter((e) => probeOnly.indexOf(e) === -1);
-  check(G, 'a 0 console errors / 0 page errors', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0 (expected probe-only revoked-blob fetch failures: ' + probeOnly.length + ')');
+  check(G, 'a 0 console errors / 0 page errors', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0 (expected test-made lines: ' + probeOnly.length + ' = revoked-blob probes + 3 mocked-failure network logs)');
 }
 
 // ---------- palette matrix ----------
@@ -633,7 +761,10 @@ try {
   check('harness', 'run completed', false, String(err && err.stack || err).slice(0, 600));
 }
 clearTimeout(hardStop);
+await sleep(300);
+const leaked = [...outbound.entries()].filter(([id]) => !pausedIds.has(id)).map(([, v]) => v);
+check('network', '0 leaked outbound requests (' + outbound.size + ' non-local requests seen, all intercepted; ' + workerCalls.length + ' mocked Worker, ' + externalBlocked.length + ' blocked third-party)', leaked.length === 0, leaked.length ? leaked.slice(0, 8) : 'leaked=0');
 const failed = results.filter((r) => !r.pass);
-writeFileSync(resolve(repo, 'scratch/verify-results.json'), JSON.stringify({ at: new Date().toISOString(), results, errors, embedLoads, workerCalls, externalBlocked }, null, 2));
+writeFileSync(resolve(repo, 'scratch/verify-results.json'), JSON.stringify({ at: new Date().toISOString(), results, errors, embedLoads, workerCalls: workerCalls.map((c) => Object.assign({}, c, { body: c.body && c.body.replace(/"pin":"\d{4}"/, '"pin":"••••"') })), externalBlocked, outbound: [...outbound.values()] }, null, 2));
 log('SUMMARY ' + (results.length - failed.length) + '/' + results.length + ' passed; errors=' + errors.length + '; worker calls=' + workerCalls.length + ' (mocked); third-party=' + externalBlocked.length + ' (blocked)');
 shutdown(failed.length ? 1 : 0);

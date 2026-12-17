@@ -16,6 +16,8 @@ The Cloudflare Worker behind DJ Deck v3.5 (worker 3.4.0). One file (`src/index.j
 | `POST /inbox/ack` | `{ ids, withdrawn }` removes requests the deck has taken in and take-backs it has applied. Needs `X-AIU-Host-Key`. |
 | `POST /account/reset` | `{ name }` forgets a guest's PIN so their next one claims the name again. Needs `X-AIU-Host-Key`. |
 | `GET /health` | Status check. |
+| `POST /reset` | **Draft 3.5.0, not deployed.** `{ "confirm": "reset-all" }` with `X-AIU-Host-Key`. Empties the saved queue and the guest inbox + take-back list; keeps guest names/PINs and the pause switch. |
+| `POST /upload` | **Draft 3.5.0, not deployed, off unless `UPLOADS_ENABLED` is `true`.** Multipart `name`, `pin`, `blurb`, `file` (.wav/.ogg/.mp3, matching MIME, ≤ 20 MB). Stored 3 days; not added to `/inbox` (the deck can't play files yet). `GET /uploads` (host key) lists them and `GET /audio?id=` returns one. |
 
 ## Settings
 
@@ -25,6 +27,7 @@ The Cloudflare Worker behind DJ Deck v3.5 (worker 3.4.0). One file (`src/index.j
 | `AIU_HOST_KEY` | **Secret** | A long random string you make up. The deck needs the same value to save the queue. Never commit it. |
 | `STREAM_ENABLED` | Variable (optional) | `false` (default). `true` turns audio relaying back on. The deck also skips `/stream` and `cdn1.suno.ai` unless its own `STREAM_ENABLED` constant is `true`. |
 | `SUBMIT_GAP_SECONDS` | Variable (optional) | Seconds between guest requests from one address. Default `15`. |
+| `UPLOADS_ENABLED` | Variable (optional, draft 3.5.0) | `false` (default). Leave off until the deck can play uploaded files. |
 
 ## Deploy option A: Cloudflare dashboard (no tools needed)
 

@@ -61,9 +61,11 @@ test('direct stream stays off and the warning banner is not in the page', () => 
   assert.match(indexHtml, /if \(!STREAM_ENABLED\)/);
 });
 
-test('both pages link the manifest, Apple web-app metas, and the service worker', () => {
+test('the deck links the manifest; both pages keep the Apple web-app metas and the service worker', () => {
+  assert.match(indexHtml, /<link rel="manifest" href="\.\/manifest\.json"\s*\/?>/);
+  // v4.2: the guest page has no manifest link, so installing it can't open the deck.
+  assert.doesNotMatch(submitHtml, /rel="manifest"/);
   for (const html of [indexHtml, submitHtml]) {
-    assert.match(html, /<link rel="manifest" href="\.\/manifest\.json"\s*\/?>/);
     assert.match(html, /<meta name="theme-color" content="#14060A"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"\s*\/?>/);
@@ -100,7 +102,9 @@ test('manifest is a standalone portrait app with installable PNG icons', () => {
 });
 
 test('service worker caches the app shell and leaves the Worker and Suno alone', () => {
-  assert.match(sw, /if \(url\.origin !== self\.location\.origin\) return;/);
+  assert.match(sw, /if \(url\.origin !== self\.location\.origin\) return true;/);
+  assert.match(sw, /if \(networkOnly\(url\)\) return;/);
+  assert.match(sw, /\\\.workers\\\.dev\$\/i\.test\(url\.hostname\)/);
   assert.match(sw, /addEventListener\('fetch'/);
   assert.equal(sw.includes('aiu-dj-worker.musicman12091.workers.dev'), false);
   assert.equal(sw.includes('suno.com'), false);
@@ -109,7 +113,7 @@ test('service worker caches the app shell and leaves the Worker and Suno alone',
   }
 });
 
-test('v4.1: no visible AIU / AUI / "AI: Underground" text in titles, metas, badges or the manifest', () => {
+test('v4.1+: no visible AIU / AUI / "AI: Underground" text in titles, metas, badges or the manifest', () => {
   const visibleBits = (html) => {
     const page = outsideCompiledCss(html).replace(/<script[\s\S]*?<\/script>/g, '');
     const text = page.replace(/<[^>]+>/g, ' ');
@@ -126,7 +130,7 @@ test('v4.1: no visible AIU / AUI / "AI: Underground" text in titles, metas, badg
   assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
 });
 
-test('v4.1: shared theme, reset modal, Auto-Next default OFF, standalone uploader config', () => {
+test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v3', () => {
   for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
   const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
   for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
@@ -138,7 +142,45 @@ test('v4.1: shared theme, reset modal, Auto-Next default OFF, standalone uploade
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(submitHtml, /^\s*const SUBMISSION_ENDPOINT = "";$/m);
-  assert.match(submitHtml, /href="\.\/index\.html"/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v2';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v3';/);
+});
+
+test('v4.2: guest page has no way back to the deck and no developer wording', () => {
+  // No link, redirect or manifest that leads to index.html, ./ or /.
+  assert.doesNotMatch(submitHtml, /index\.html/);
+  assert.doesNotMatch(submitHtml, /href="(?:\.\/|\/|\.)"/);
+  assert.doesNotMatch(submitHtml, /location\.(?:href|assign|replace)\s*[=(]/);
+  assert.doesNotMatch(submitHtml, /linkBackToDeck/);
+  assert.doesNotMatch(submitHtml + readFileSync(new URL('../submit-uploader.js', import.meta.url), 'utf8'), /SUBMISSION_ENDPOINT/);
+  const visible = outsideCompiledCss(submitHtml).replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '');
+  assert.doesNotMatch(visible, /json|payload|backend|endpoint/i);
+  const uploader = readFileSync(new URL('../submit-uploader.js', import.meta.url), 'utf8');
+  for (const quoted of uploader.match(/'[^'\n]*'/g)) assert.doesNotMatch(quoted, /json|payload|backend|endpoint/i, quoted);
+  // Send to DJ posts the existing Worker route; the hostname is untouched.
+  assert.match(submitHtml, /const DEFAULT_WORKER_URL = 'https:\/\/aiu-dj-worker\.musicman12091\.workers\.dev';/);
+  assert.match(submitHtml, /post\('\/submit', \{ url: link, name: creds\.name, pin: creds\.pin, blurb: \$\('upNote'\)\.value \}\)/);
+  assert.match(submitHtml, /'Sent! Your track is in the queue\.'/);
+  assert.match(submitHtml, /id="upSend" type="submit" class="btn-send"/);
+  assert.match(submitHtml, /id="upClear" type="button" class="btn-clear"/);
+  assert.match(submitHtml, /\.btn-send \{[^}]*background: #C81E3A; color: #FFFFFF; border: 2px solid #F5C451;/);
+  assert.match(submitHtml, /\.btn-send:disabled \{[^}]*color: #D4C2B8;[^}]*opacity: 1;/);
+  assert.match(submitHtml, /\.btn-clear \{[^}]*border: 1px solid #3B82F6;/);
+  assert.match(uploader, /var LIVE = \{ suno: true, youtube: false, file: false \};/);
+  assert.match(uploader, /Audio file uploads coming soon — paste a Suno link for now\./);
+  assert.match(uploader, /YouTube links coming soon — paste a Suno link for now\./);
+  assert.match(uploader, /URL\.revokeObjectURL\(previewUrl\)/);
+});
+
+test('v4.2: no hard-coded /aiu-dj-player/ paths in the app files', () => {
+  for (const [name, text] of [['index.html', indexHtml], ['submit.html', submitHtml], ['sw.js', sw], ['manifest.json', JSON.stringify(manifest)]]) {
+    assert.doesNotMatch(text, /\/aiu-dj-player\//, name);
+  }
+});
+
+test('v4.2: deck Reset clears the shared queue honestly (POST /reset when listed, else the empty queue)', () => {
+  assert.match(indexHtml, /async function resetRemote\(\)/);
+  assert.match(indexHtml, /hb\.endpoints\.indexOf\('\/reset'\) !== -1/);
+  assert.match(indexHtml, /body: JSON\.stringify\(\{ confirm: 'reset-all' \}\)/);
+  assert.match(indexHtml, /const pushed = await pushQueue\(false\);/);
+  assert.match(indexHtml, /Reset: lists and history cleared on this device only/);
 });

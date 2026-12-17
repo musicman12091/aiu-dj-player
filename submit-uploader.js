@@ -1,31 +1,28 @@
-/* Standalone uploader for submit.html: Suno / YouTube links and local
-   .wav / .ogg / .mp3 files. Validates on the client, previews files locally,
-   builds a JSON submission payload to copy or download, and only sends it
-   when SUBMISSION_ENDPOINT (set in submit.html) is configured. */
+/* Guest song form helpers for submit.html.
+   Checks the link and the optional audio file as the guest types, previews a chosen file on this
+   device only (object URLs are always released), and decides when "Send to DJ" can be pressed.
+   Sending itself lives in submit.html (POST /submit on the live Worker, the same request the page
+   has always used). The Worker takes Suno song links only right now, so YouTube links and audio
+   files are labelled "coming soon" and can never reach it. */
 (function () {
   'use strict';
 
-  var SCHEMA = 'dj-deck.submission/v1';
   var DRAFT_KEY = 'aiu_submit_draft_v1';
-  var WARN_BYTES = 25 * 1024 * 1024; // many drop links / free backends cap uploads near this size
-  var MAX_BYTES = 200 * 1024 * 1024; // beyond this the browser preview and upload are impractical
+  var WARN_BYTES = 25 * 1024 * 1024;
+  var MAX_BYTES = 200 * 1024 * 1024;
   var FILE_TYPES = {
     wav: ['audio/wav', 'audio/x-wav'],
     ogg: ['audio/ogg'],
     mp3: ['audio/mpeg']
   };
+  // What the live Worker accepts today. Flip these only after the Worker and the deck support them.
+  var LIVE = { suno: true, youtube: false, file: false };
+  var SOON_YOUTUBE = 'YouTube links coming soon — paste a Suno link for now.';
+  var SOON_FILE = 'Audio file uploads coming soon — paste a Suno link for now.';
+
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var SUNO_SHORT_RE = /^[A-Za-z0-9_-]{4,32}$/;
   var YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-
-  function endpoint() {
-    try {
-      // Declared with const in submit.html's config script (global lexical scope).
-      return typeof SUBMISSION_ENDPOINT === 'string' ? SUBMISSION_ENDPOINT.trim() : '';
-    } catch (err) {
-      return '';
-    }
-  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -33,23 +30,22 @@
     return (bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 2 : 1) + ' MB';
   }
 
-  // ---------- Validation ----------
+  // ---------- Checks ----------
 
   function classifyUrl(raw) {
     var s = String(raw == null ? '' : raw).trim();
     if (!s) return { ok: false, empty: true };
-    if (/\s/.test(s)) return { ok: false, error: 'Paste one link only (no spaces).' };
+    if (/\s/.test(s)) return { ok: false, error: 'Paste one link only.' };
     if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
     var u;
     try {
       u = new URL(s);
     } catch (err) {
-      return { ok: false, error: 'That is not a valid link.' };
+      return { ok: false, error: 'That isn\'t a valid link.' };
     }
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false, error: 'Only https:// links are accepted.' };
-    if (u.username || u.password) return { ok: false, error: 'Links with a username or password are not accepted.' };
-    var host = u.hostname.toLowerCase().replace(/\.$/, '');
-    var bare = host.replace(/^www\./, '');
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false, error: 'Paste a Suno song link (https://suno.com/…).' };
+    if (u.username || u.password) return { ok: false, error: 'That link can\'t be used. Copy the song link again.' };
+    var bare = u.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
     var parts = u.pathname.split('/').filter(Boolean);
 
     if (bare === 'suno.com' || /\.suno\.com$/.test(bare) || bare === 'suno.ai' || /\.suno\.ai$/.test(bare)) {
@@ -60,8 +56,8 @@
       if (parts[0] === 's' && parts[1] && SUNO_SHORT_RE.test(parts[1])) {
         return { ok: true, kind: 'suno', id: 's/' + parts[1], url: 'https://suno.com/s/' + parts[1] };
       }
-      if (parts[0] === 'playlist' || parts[0] === 'playlists') return { ok: false, error: 'Suno playlists are not accepted. Send one song link.' };
-      return { ok: false, error: 'Suno links must point to one song: suno.com/song/<id> or suno.com/s/<code>.' };
+      if (parts[0] === 'playlist' || parts[0] === 'playlists') return { ok: false, error: 'That\'s a playlist link. Open the song itself and share that.' };
+      return { ok: false, error: 'That Suno link doesn\'t point to one song.' };
     }
 
     if (bare === 'youtu.be' || bare === 'youtube.com' || bare === 'm.youtube.com' || bare === 'music.youtube.com') {
@@ -70,11 +66,10 @@
       else if (parts[0] === 'watch') yt = u.searchParams.get('v');
       else if ((parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') && parts[1]) yt = parts[1];
       if (yt && YT_ID_RE.test(yt)) return { ok: true, kind: 'youtube', id: yt, url: 'https://www.youtube.com/watch?v=' + yt };
-      if (u.searchParams.get('list')) return { ok: false, error: 'YouTube playlists are not accepted. Send one video link.' };
-      return { ok: false, error: 'YouTube links must point to one video: youtube.com/watch?v=<id> or youtu.be/<id>.' };
+      return { ok: false, kind: 'youtube', error: SOON_YOUTUBE };
     }
 
-    return { ok: false, error: 'Only Suno and YouTube links are accepted.' };
+    return { ok: false, error: 'That isn\'t a Suno song link.' };
   }
 
   function validateFile(f) {
@@ -84,23 +79,35 @@
     var ext = m ? m[1].toLowerCase() : '';
     var mime = String(f.type || '').toLowerCase();
     var size = Number(f.size) || 0;
-    if (!FILE_TYPES[ext]) return { ok: false, error: 'Only .wav, .ogg or .mp3 files are accepted (got ' + (ext ? '.' + ext : 'no extension') + ').' };
-    if (FILE_TYPES[ext].indexOf(mime) === -1) {
-      return { ok: false, error: 'File type "' + (mime || 'unknown') + '" does not match .' + ext + ' (expected ' + FILE_TYPES[ext].join(' or ') + ').' };
-    }
+    if (!FILE_TYPES[ext]) return { ok: false, error: 'Only .wav, .ogg or .mp3 files can be previewed (this one is ' + (ext ? '.' + ext : 'missing its extension') + ').' };
+    if (FILE_TYPES[ext].indexOf(mime) === -1) return { ok: false, error: 'This file doesn\'t look like a real .' + ext + ' file.' };
     if (size <= 0) return { ok: false, error: 'That file is empty.' };
-    if (size > MAX_BYTES) return { ok: false, error: 'File is ' + fmtMB(size) + '. The limit is ' + fmtMB(MAX_BYTES) + '.' };
-    var warn = size > WARN_BYTES
-      ? 'Large file (' + fmtMB(size) + '). Preview works, but many drop links and backends cap uploads near ' + fmtMB(WARN_BYTES) + '.'
-      : null;
+    if (size > MAX_BYTES) return { ok: false, error: 'That file is ' + fmtMB(size) + '. The limit is ' + fmtMB(MAX_BYTES) + '.' };
+    var warn = size > WARN_BYTES ? 'Large file (' + fmtMB(size) + '). The preview may take a moment.' : null;
     return { ok: true, ext: ext, mime: mime, size: size, name: name, warn: warn };
+  }
+
+  // Suno first through the page's own link reader (the one sending uses), then YouTube / other.
+  function checkLink(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return { state: 'empty' };
+    var g = window.__guest;
+    if (g && typeof g.extractLink === 'function') {
+      var got = g.extractLink(s);
+      if (typeof got === 'string') return { state: 'suno', url: got };
+    }
+    var c = classifyUrl(s);
+    if (c.ok && c.kind === 'suno') return { state: 'suno', url: c.url };
+    if (c.kind === 'youtube') return { state: LIVE.youtube ? 'youtube' : 'soon', message: SOON_YOUTUBE };
+    return { state: 'bad', message: c.error || 'That isn\'t a Suno song link.' };
   }
 
   // ---------- State ----------
 
-  var current = { link: null, file: null, fileCheck: null, durationSeconds: null, payload: null };
+  var fileCheck = null;
   var previewUrl = null;
   var liveObjectUrls = 0;
+  var gate = { closed: false, busy: false, connected: true };
 
   function releasePreview() {
     var a = $('upPreview');
@@ -115,11 +122,11 @@
       previewUrl = null;
       liveObjectUrls = Math.max(0, liveObjectUrls - 1);
     }
-    current.durationSeconds = null;
   }
 
-  function setStatus(kind, text) {
-    var el = $('upStatus');
+  function note(id, kind, text) {
+    var el = $(id);
+    if (!el) return;
     if (!text) {
       el.className = 'hidden';
       el.textContent = '';
@@ -129,252 +136,114 @@
     el.textContent = text;
   }
 
-  function textOrNull(id, max) {
-    var v = String($(id).value || '').trim().slice(0, max);
-    return v || null;
+  // Why sending is blocked right now (plain words), or null when the form can be sent.
+  function blocker() {
+    var link = checkLink($('upUrl').value);
+    var hasFile = !!(fileCheck && !fileCheck.empty);
+    if (hasFile && !LIVE.file) {
+      return link.state === 'suno' ? 'Remove the audio file to send your link. ' + SOON_FILE : SOON_FILE;
+    }
+    if (link.state === 'empty') return 'Paste a Suno song link first.';
+    if (link.state === 'suno') return null;
+    return link.message;
   }
 
-  function buildPayload() {
-    var src;
-    if (current.file && current.fileCheck && current.fileCheck.ok) {
-      src = {
-        kind: 'file',
-        url: null,
-        id: null,
-        file: {
-          name: current.fileCheck.name,
-          sizeBytes: current.fileCheck.size,
-          mimeType: current.fileCheck.mime,
-          extension: current.fileCheck.ext,
-          durationSeconds: current.durationSeconds
-        }
-      };
-    } else if (current.link && current.link.ok) {
-      src = { kind: current.link.kind, url: current.link.url, id: current.link.id, file: null };
-    } else {
-      return null;
+  function refresh() {
+    var link = checkLink($('upUrl').value);
+    if (link.state === 'suno') note('upLinkInfo', 'ok', 'Suno song link ✓');
+    else if (link.state === 'empty') note('upLinkInfo', null, '');
+    else note('upLinkInfo', link.state === 'soon' ? 'notice' : 'error', link.message);
+    if (link.state === 'suno' && fileCheck && !fileCheck.empty && !LIVE.file) {
+      note('upLinkInfo', 'notice', 'Suno song link ✓ — remove the audio file to send it.');
     }
-    return {
-      schema: SCHEMA,
-      createdAt: new Date().toISOString(),
-      source: src,
-      title: textOrNull('upTitle', 120),
-      artist: textOrNull('upArtist', 80),
-      note: textOrNull('upNote', 280),
-      client: { page: 'submit.html', endpointConfigured: !!endpoint() }
-    };
+
+    var btn = $('upSend');
+    var blocked = !!blocker();
+    var off = blocked || gate.closed || gate.busy || !gate.connected;
+    btn.disabled = off;
+    btn.setAttribute('aria-disabled', off ? 'true' : 'false');
+    var left = 280 - $('upNote').value.length;
+    $('blurbCount').textContent = left + ' left';
+  }
+
+  function onFile() {
+    var input = $('upFile');
+    var f = input.files && input.files[0] ? input.files[0] : null;
+    releasePreview();
+    fileCheck = validateFile(f);
+    var info = $('upFileInfo');
+    if (fileCheck.empty) {
+      info.classList.add('hidden');
+      info.textContent = '';
+    } else if (!fileCheck.ok) {
+      info.className = 'theme-err';
+      info.textContent = fileCheck.error;
+    } else {
+      info.className = 'text-[11px] text-slate-300 leading-snug';
+      info.textContent = fileCheck.name + ' · ' + fmtMB(fileCheck.size) + ' · preview only, on this device' + (fileCheck.warn ? '. ' + fileCheck.warn : '');
+      previewUrl = URL.createObjectURL(f);
+      liveObjectUrls++;
+      var a = $('upPreview');
+      a.src = previewUrl;
+      a.classList.remove('hidden');
+    }
+    refresh();
   }
 
   function saveDraft() {
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({
-        url: $('upUrl').value || '',
-        title: $('upTitle').value || '',
-        artist: $('upArtist').value || '',
-        note: $('upNote').value || ''
-      }));
-    } catch (err) { /* storage unavailable */ }
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ url: $('upUrl').value.slice(0, 500), note: $('upNote').value.slice(0, 280) }));
+    } catch (err) { /* private mode */ }
   }
 
   function loadDraft() {
     try {
       var d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
-      if (!d || typeof d !== 'object') return;
-      $('upUrl').value = typeof d.url === 'string' ? d.url.slice(0, 500) : '';
-      $('upTitle').value = typeof d.title === 'string' ? d.title.slice(0, 120) : '';
-      $('upArtist').value = typeof d.artist === 'string' ? d.artist.slice(0, 80) : '';
-      $('upNote').value = typeof d.note === 'string' ? d.note.slice(0, 280) : '';
-    } catch (err) { /* ignore a damaged draft */ }
-  }
-
-  function render() {
-    var hasUrl = !!String($('upUrl').value || '').trim();
-    var hasFile = !!current.file;
-    current.link = hasUrl ? classifyUrl($('upUrl').value) : null;
-    var msg = null;
-    var kind = 'info';
-    if (hasUrl && hasFile) {
-      msg = 'Choose a link or a file, not both. Clear one of them.';
-      kind = 'error';
-      current.payload = null;
-    } else if (hasFile) {
-      var fc = current.fileCheck;
-      if (!fc.ok) {
-        msg = fc.error;
-        kind = 'error';
-      } else if (fc.warn) {
-        msg = fc.warn;
-        kind = 'info';
-      } else {
-        msg = 'Ready: ' + fc.name + ' (' + fmtMB(fc.size) + ', ' + fc.mime + '). Preview it below.';
-        kind = 'ok';
+      if (d && typeof d === 'object') {
+        if (typeof d.url === 'string') $('upUrl').value = d.url.slice(0, 500);
+        if (typeof d.note === 'string') $('upNote').value = d.note.slice(0, 280);
       }
-      current.payload = fc.ok ? buildPayload() : null;
-    } else if (hasUrl) {
-      if (!current.link.ok) {
-        msg = current.link.error;
-        kind = 'error';
-      } else {
-        msg = 'Valid ' + (current.link.kind === 'suno' ? 'Suno' : 'YouTube') + ' link: ' + current.link.url;
-        kind = 'ok';
-      }
-      current.payload = current.link.ok ? buildPayload() : null;
-    } else {
-      current.payload = null;
-    }
-    setStatus(kind, msg);
-    var ready = !!current.payload;
-    $('upCopy').disabled = !ready;
-    $('upDownload').disabled = !ready;
-    // Honesty guard: with no endpoint, sending is never possible.
-    $('upSend').disabled = !ready || !endpoint();
-    $('upEndpointNotice').classList.toggle('hidden', !!endpoint());
-    $('upPayload').textContent = ready ? JSON.stringify(current.payload, null, 2) : '{}';
-    var info = $('upFileInfo');
-    if (hasFile && current.fileCheck) {
-      info.textContent = current.file.name + ' · ' + fmtMB(current.file.size || 0) + ' · ' + (current.file.type || 'unknown type') +
-        (current.durationSeconds ? ' · ' + Math.round(current.durationSeconds) + 's' : '');
-      info.classList.remove('hidden');
-    } else {
-      info.textContent = '';
-      info.classList.add('hidden');
-    }
+    } catch (err) { /* ignore */ }
   }
 
-  function onFileChange() {
-    var input = $('upFile');
-    var f = input.files && input.files[0] ? input.files[0] : null;
-    releasePreview(); // revoke the previous file's preview URL on replacement
-    current.file = f;
-    current.fileCheck = f ? validateFile(f) : null;
-    if (f && current.fileCheck.ok) {
-      previewUrl = URL.createObjectURL(f);
-      liveObjectUrls++;
-      var a = $('upPreview');
-      a.loop = false;
-      a.autoplay = false;
-      a.src = previewUrl;
-      a.classList.remove('hidden');
-    }
-    render();
-  }
-
-  function fallbackCopy(text) {
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    var ok = false;
-    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
-    document.body.removeChild(ta);
-    return ok;
-  }
-
-  function copyJson() {
-    if (!current.payload) return;
-    var text = JSON.stringify(current.payload, null, 2);
-    var done = function (ok) {
-      setStatus(ok ? 'ok' : 'error', ok ? 'Payload JSON copied.' : 'Copy is blocked in this browser. Open "Submission payload" below and copy it by hand.');
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy(text)); });
-    } else {
-      done(fallbackCopy(text));
-    }
-  }
-
-  function downloadJson() {
-    if (!current.payload) return;
-    var blob = new Blob([JSON.stringify(current.payload, null, 2) + '\n'], { type: 'application/json' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = 'submission-' + current.payload.source.kind + '-' + current.payload.createdAt.replace(/[:.]/g, '-') + '.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    setStatus('ok', 'Payload JSON downloaded (' + a.download + ').');
-  }
-
-  async function send() {
-    var ep = endpoint();
-    if (!ep) {
-      // Never pretend: nothing was sent.
-      setStatus('info', 'Not sent. Remote sending needs a configured backend or drop link (SUBMISSION_ENDPOINT). Copy or download the JSON instead.');
-      return;
-    }
-    if (!current.payload) return;
-    var btn = $('upSend');
-    btn.disabled = true;
-    setStatus('info', 'Sending…');
-    try {
-      var form = new FormData();
-      form.append('payload', JSON.stringify(current.payload));
-      if (current.payload.source.kind === 'file' && current.file) form.append('file', current.file, current.file.name);
-      var resp = await fetch(ep, { method: 'POST', body: form });
-      var body = null;
-      try { body = await resp.json(); } catch (err) { body = null; }
-      if (resp.ok && body && body.ok === true) {
-        setStatus('ok', 'Sent. The DJ\'s backend confirmed it' + (body.id ? ' (id ' + String(body.id).slice(0, 64) + ')' : '') + '.');
-      } else {
-        setStatus('error', 'Not sent: the backend answered ' + resp.status + (body && body.error ? ' (' + String(body.error).slice(0, 120) + ')' : '') + '. Your JSON is still here to copy or download.');
-      }
-    } catch (err) {
-      setStatus('error', 'Not sent: the backend could not be reached. Your JSON is still here to copy or download.');
-    } finally {
-      btn.disabled = !current.payload || !endpoint();
-    }
-  }
-
-  function clearAll() {
-    releasePreview();
-    $('upFile').value = '';
-    current.file = null;
-    current.fileCheck = null;
+  function clearAll(keepStatus) {
     $('upUrl').value = '';
-    $('upTitle').value = '';
-    $('upArtist').value = '';
     $('upNote').value = '';
+    $('upFile').value = '';
+    releasePreview();
+    fileCheck = null;
+    $('upFileInfo').className = 'hidden';
+    $('upFileInfo').textContent = '';
+    if (!keepStatus) note('upStatus', null, '');
     try { localStorage.removeItem(DRAFT_KEY); } catch (err) { /* ignore */ }
-    render();
+    refresh();
   }
 
   function init() {
-    if (!$('uploaderCard')) return;
+    $('upFileNote').textContent = SOON_FILE;
     loadDraft();
-    $('upFile').addEventListener('change', onFileChange);
-    ['upUrl', 'upTitle', 'upArtist', 'upNote'].forEach(function (id) {
-      $(id).addEventListener('input', function () {
-        saveDraft();
-        render();
-      });
-    });
-    $('upPreview').addEventListener('loadedmetadata', function () {
-      var d = this.duration;
-      current.durationSeconds = Number.isFinite(d) && d > 0 ? Math.round(d * 10) / 10 : null;
-      render();
-    });
-    $('upCopy').addEventListener('click', copyJson);
-    $('upDownload').addEventListener('click', downloadJson);
-    $('upSend').addEventListener('click', send);
-    $('upClear').addEventListener('click', clearAll);
-    // Release the preview's object URL when the page is hidden for good / unloaded.
+    $('upUrl').addEventListener('input', function () { saveDraft(); refresh(); });
+    $('upNote').addEventListener('input', function () { saveDraft(); refresh(); });
+    $('upFile').addEventListener('change', onFile);
+    $('upClear').addEventListener('click', function () { clearAll(false); $('upUrl').focus(); });
     window.addEventListener('pagehide', releasePreview);
     window.addEventListener('beforeunload', releasePreview);
-    render();
+    refresh();
   }
 
   window.__submitPage = {
-    schema: SCHEMA,
-    endpoint: endpoint,
+    live: LIVE,
     classifyUrl: classifyUrl,
     validateFile: validateFile,
-    payload: function () { return current.payload; },
-    liveObjectUrls: function () { return liveObjectUrls; },
+    checkLink: checkLink,
+    blocker: blocker,
+    refresh: refresh,
+    clear: clearAll,
+    setGate: function (g) {
+      gate = { closed: !!g.closed, busy: !!g.busy, connected: !!g.connected };
+      refresh();
+    },
+    get liveObjectUrls() { return liveObjectUrls; },
     warnBytes: WARN_BYTES,
     maxBytes: MAX_BYTES
   };

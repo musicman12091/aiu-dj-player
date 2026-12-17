@@ -1,8 +1,17 @@
 /* App shell for the host deck and guest page.
-   Same-origin static files only. Requests to aiu-dj-worker and Suno stay
-   on the network: this worker does not call respondWith for other origins. */
-// v2 (deck v4.1): rebrand + theme. The new name makes activate purge the v1 shell.
-const CACHE = 'aiu-deck-shell-v2';
+   Same-origin static files only, all paths relative to this file (./), so the
+   app runs from any folder. Worker / API requests are network-only: they are
+   never answered from or written to the cache. */
+// v3 (deck v4.2): guest page lockdown + live Send to DJ. The new name makes activate purge v2.
+const CACHE = 'aiu-deck-shell-v3';
+// Worker routes, in case the Worker is ever served from this same origin.
+const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
+
+function networkOnly(url) {
+  if (url.origin !== self.location.origin) return true; // aiu-dj-worker (*.workers.dev), Suno, YouTube…
+  if (/\.workers\.dev$/i.test(url.hostname)) return true;
+  return API_PATH.test(url.pathname);
+}
 const SHELL = [
   './index.html',
   './submit.html',
@@ -49,7 +58,7 @@ self.addEventListener('fetch', function (event) {
   } catch (err) {
     return;
   }
-  if (url.origin !== self.location.origin) return;
+  if (networkOnly(url)) return; // no respondWith: the browser goes straight to the network
 
   event.respondWith(
     fetch(request).then(function (response) {

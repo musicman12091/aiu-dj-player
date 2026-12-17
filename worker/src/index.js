@@ -11,13 +11,20 @@
 // GET  /inbox[?since=]  (header X-AIU-Host-Key)         → waiting guest requests + take-backs (deck pulls these)
 // POST /inbox/ack { ids, withdrawn } (header X-AIU-Host-Key) → remove requests/take-backs the deck has handled
 // POST /account/reset { name } (header X-AIU-Host-Key)  → forget a guest's PIN so they can pick a new one
+// POST /reset { confirm: "reset-all" } (header X-AIU-Host-Key) → DRAFT 3.5.0: empty the saved queue (Pending,
+//        Playlist, Pre-cue, Now Playing, Played, Failed) AND the guest inbox + take-back list. Guest names/PINs stay.
+// POST /upload (multipart: name, pin, blurb, file)       → DRAFT 3.5.0, off unless UPLOADS_ENABLED = "true":
+//        guest .wav/.ogg/.mp3 (≤ 20 MB) stored in KV for 3 days. Not in the deck's inbox yet (see worker/README.md).
+// GET  /uploads (header X-AIU-Host-Key)                 → DRAFT: list waiting uploads (metadata only)
+// GET  /audio?id=<upl:…>                                → DRAFT: stream an uploaded file back (for a future deck player)
 // GET  /                                                → health / config check
 //
 // Bindings: AIU_QUEUE_KV (KV namespace), AIU_HOST_KEY (secret), STREAM_ENABLED ("true" to relay audio; default off),
-// SUBMIT_GAP_SECONDS (optional, default 15: minimum gap between requests from one address).
+// SUBMIT_GAP_SECONDS (optional, default 15: minimum gap between requests from one address),
+// UPLOADS_ENABLED ("true" turns on the draft /upload route; default off).
 // TEST_SUNO_ORIGIN / TEST_CDN_ORIGINS exist only for local tests; never set them in production.
 
-const VERSION = '3.4.1';
+const VERSION = '3.5.0';
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const UUID_FULL = new RegExp('^' + UUID_SRC + '$');
 const SONG_PATH = new RegExp('/(?:song|embed)/(' + UUID_SRC + ')', 'i');
@@ -47,6 +54,9 @@ const ADDR_WINDOW_MS = 10 * 60 * 1000;
 const WITHDRAWN_KEY = 'withdrawn:v1';
 const MAX_WITHDRAWN = 200;
 const WITHDRAWN_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const UPL_PREFIX = 'upl:';
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // KV values cap at 25 MiB; keep headroom
+const UPLOAD_TYPES = { wav: ['audio/wav', 'audio/x-wav'], ogg: ['audio/ogg'], mp3: ['audio/mpeg'] };
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -76,7 +86,10 @@ export default {
             ok: true,
             service: 'aiu-dj-worker',
             version: VERSION,
-            endpoints: ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/account/reset'],
+            endpoints: ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/account/reset', '/reset']
+              .concat(uploadsEnabled(env) ? ['/upload', '/uploads', '/audio?id='] : []),
+            uploadsEnabled: uploadsEnabled(env),
+            maxUploadBytes: uploadsEnabled(env) ? MAX_UPLOAD_BYTES : 0,
             queueBound: !!env.AIU_QUEUE_KV,
             writesProtected: !!env.AIU_HOST_KEY,
             streamEnabled: streamEnabled(env),
@@ -93,6 +106,14 @@ export default {
           return await handleUnsubmit(request, env);
         case '/account/reset':
           return await handleAccountReset(request, env);
+        case '/reset':
+          return await handleReset(request, env);
+        case '/upload':
+          return await handleUpload(request, env);
+        case '/uploads':
+          return await handleUploadList(request, env);
+        case '/audio':
+          return await handleAudio(request, url, env);
         case '/inbox':
         case '/inbox/ack':
           return await handleInbox(request, url, env);
@@ -1146,4 +1167,136 @@ async function handleUnsubmit(request, env) {
     // The deck still picks it up on its 5-minute full check.
   }
   return json({ ok: true, title: title, songUuid: entry.songUuid || songUuid || null });
+}
+
+// ---------- draft 3.5.0: full reset + guest audio uploads (not deployed) ----------
+
+function uploadsEnabled(env) {
+  return String(env.UPLOADS_ENABLED || 'false').toLowerCase() === 'true';
+}
+
+// Delete every KV key with a prefix (paged). Returns how many were deleted.
+async function deletePrefix(env, prefix) {
+  let cursor;
+  let deleted = 0;
+  for (let page = 0; page < 20; page++) {
+    const list = await env.AIU_QUEUE_KV.list({ prefix: prefix, cursor: cursor, limit: 1000 });
+    await Promise.all(list.keys.map((k) => env.AIU_QUEUE_KV.delete(k.name).catch(() => null)));
+    deleted += list.keys.length;
+    if (list.list_complete || !list.cursor) break;
+    cursor = list.cursor;
+  }
+  return deleted;
+}
+
+// POST /reset (host) — { confirm: "reset-all" }. Empties the saved queue and the guest inbox in one call,
+// so a deck Reset cannot be undone by the next sync or the next inbox check. Keeps the pause switch.
+async function handleReset(request, env) {
+  if (request.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  if (!env.AIU_QUEUE_KV) return json({ ok: false, error: 'kv_not_bound' }, 503);
+  const denied = await hostCheck(request, env);
+  if (denied) return denied;
+  const r = await readJsonBody(request);
+  if (r.error) return r.error;
+  if (r.body.confirm !== 'reset-all') return json({ ok: false, error: 'confirm_required' }, 400);
+  const stored = await readQueue(env);
+  const prev = stored ? stored.data : null;
+  const updatedAt = Date.now();
+  const empty = {
+    tracks: [],
+    nowPlaying: null,
+    preCue: null,
+    activeTab: 'incoming',
+    deckVersion: prev && typeof prev.deckVersion === 'string' ? prev.deckVersion : null,
+    submissionsOpen: !(prev && prev.submissionsOpen === false)
+  };
+  try {
+    await env.AIU_QUEUE_KV.put(QUEUE_KEY, JSON.stringify({ data: empty, updatedAt: updatedAt, version: 1 }));
+  } catch (err) {
+    return json({ ok: false, error: 'kv_write_failed' }, 503);
+  }
+  const inboxDeleted = await deletePrefix(env, SUB_PREFIX);
+  const uploadsDeleted = await deletePrefix(env, UPL_PREFIX);
+  await env.AIU_QUEUE_KV.delete(WITHDRAWN_KEY).catch(() => null);
+  await env.AIU_QUEUE_KV.put(INBOX_MARK, String(updatedAt)).catch(() => null);
+  return json({ ok: true, updatedAt: updatedAt, inboxDeleted: inboxDeleted, uploadsDeleted: uploadsDeleted });
+}
+
+// POST /upload — multipart/form-data { name, pin, blurb, file }. Off unless UPLOADS_ENABLED is "true".
+// Stores the file under upl:<id> (3-day TTL) with its metadata. It does NOT enter the /inbox yet: the deck
+// plays Suno embeds only, so a file request would need a deck-side player before it can be approved.
+async function handleUpload(request, env) {
+  if (!uploadsEnabled(env)) return json({ ok: false, error: 'uploads_disabled' }, 404);
+  if (request.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  if (!env.AIU_QUEUE_KV) return json({ ok: false, error: 'kv_not_bound' }, 503);
+  if (Number(request.headers.get('Content-Length') || 0) > MAX_UPLOAD_BYTES + 64 * 1024) return json({ ok: false, error: 'too_large', maxBytes: MAX_UPLOAD_BYTES }, 413);
+  const stored = await readQueue(env);
+  if (stored && stored.data && stored.data.submissionsOpen === false) return json({ ok: false, error: 'submissions_closed' }, 403);
+  let form;
+  try {
+    form = await request.formData();
+  } catch (err) {
+    return json({ ok: false, error: 'invalid_form' }, 400);
+  }
+  const file = form.get('file');
+  if (!file || typeof file === 'string') return json({ ok: false, error: 'missing_file' }, 400);
+  const m = /\.([A-Za-z0-9]+)$/.exec(String(file.name || ''));
+  const ext = m ? m[1].toLowerCase() : '';
+  const mime = String(file.type || '').toLowerCase();
+  if (!UPLOAD_TYPES[ext] || UPLOAD_TYPES[ext].indexOf(mime) === -1) return json({ ok: false, error: 'unsupported_type' }, 415);
+  if (!(file.size > 0)) return json({ ok: false, error: 'empty_file' }, 400);
+  if (file.size > MAX_UPLOAD_BYTES) return json({ ok: false, error: 'too_large', maxBytes: MAX_UPLOAD_BYTES }, 413);
+
+  const tag = await addressTag(request, env);
+  const now = Date.now();
+  const last = submitSeen.get(tag);
+  const gap = submitGapMs(env);
+  if (last && now - last < gap) return json({ ok: false, error: 'slow_down', retryAfter: Math.ceil((gap - (now - last)) / 1000) }, 429);
+  const acct = await checkAccount(request, env, form.get('name'), form.get('pin'));
+  if (!acct.ok) return json(acct.body, acct.status);
+
+  const id = UPL_PREFIX + now.toString(36).padStart(9, '0') + ':' + randomTag(6);
+  const meta = {
+    id: id,
+    kind: 'file',
+    fileName: cleanText(file.name, 120),
+    mimeType: mime,
+    sizeBytes: file.size,
+    submittedBy: acct.name,
+    owner: acct.owner,
+    blurb: cleanText(form.get('blurb'), MAX_BLURB) || null,
+    submittedAt: now
+  };
+  try {
+    await env.AIU_QUEUE_KV.put(id, await file.arrayBuffer(), { expirationTtl: SUB_TTL_SECONDS, metadata: meta });
+  } catch (err) {
+    return json({ ok: false, error: 'kv_write_failed' }, 503);
+  }
+  submitSeen.set(tag, now);
+  return json({ ok: true, id: id, title: meta.fileName, name: acct.name, owner: acct.owner, newName: acct.created, kind: 'file' });
+}
+
+// GET /uploads (host) — waiting uploads, metadata only.
+async function handleUploadList(request, env) {
+  if (request.method !== 'GET') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  if (!env.AIU_QUEUE_KV) return json({ ok: false, error: 'kv_not_bound' }, 503);
+  const denied = await hostCheck(request, env);
+  if (denied) return denied;
+  const list = await env.AIU_QUEUE_KV.list({ prefix: UPL_PREFIX, limit: MAX_INBOX });
+  return json({ ok: true, items: list.keys.map((k) => k.metadata).filter(Boolean) });
+}
+
+// GET /audio?id=upl:… — the uploaded file itself (unguessable id; expires with the upload).
+async function handleAudio(request, url, env) {
+  if (!uploadsEnabled(env)) return json({ ok: false, error: 'uploads_disabled' }, 404);
+  if (request.method !== 'GET' && request.method !== 'HEAD') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  const id = String(url.searchParams.get('id') || '');
+  if (id.indexOf(UPL_PREFIX) !== 0 || id.length > 64) return json({ ok: false, error: 'not_found' }, 404);
+  const hit = await env.AIU_QUEUE_KV.getWithMetadata(id, 'arrayBuffer');
+  if (!hit || !hit.value) return json({ ok: false, error: 'not_found' }, 404);
+  const mime = hit.metadata && hit.metadata.mimeType ? hit.metadata.mimeType : 'application/octet-stream';
+  return new Response(request.method === 'HEAD' ? null : hit.value, {
+    status: 200,
+    headers: Object.assign({ 'Content-Type': mime, 'Cache-Control': 'no-store', 'Content-Length': String(hit.value.byteLength) }, CORS)
+  });
 }
