@@ -6,21 +6,42 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.AiuSlots = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  function inferTrackType(track) {
+    if (track && (track.trackType === 'youtube' || track.trackType === 'file' || track.trackType === 'suno')) {
+      return track.trackType;
+    }
+    var uuid = (track && track.songUuid) || '';
+    if (uuid.indexOf('yt-') === 0) return 'youtube';
+    if (uuid.indexOf('file-') === 0) return 'file';
+    return 'suno';
+  }
+
   function snapshot(track) {
     if (!track) return null;
     var uuid = track.songUuid || '';
-    return {
+    var ttype = inferTrackType(track);
+    var defaultUrl = ttype === 'youtube' && track.youtubeId
+      ? 'https://www.youtube.com/watch?v=' + track.youtubeId
+      : ttype === 'file'
+      ? ''
+      : (uuid ? 'https://suno.com/song/' + uuid : '');
+    var out = {
       id: track.id,
       songUuid: uuid,
+      trackType: ttype,
       title: track.title,
       artist: track.artist,
-      originalUrl: track.originalUrl || (uuid ? 'https://suno.com/song/' + uuid : ''),
+      originalUrl: track.originalUrl || defaultUrl,
       startedAt: track.startedAt || null,
       durationSeconds: track.durationSeconds || null,
       coverUrl: track.coverUrl || null,
       submittedBy: track.submittedBy || null,
       blurb: track.blurb || null
     };
+    if (track.youtubeId) out.youtubeId = track.youtubeId;
+    if (track.fileName) out.fileName = track.fileName;
+    if (track.fileMime) out.fileMime = track.fileMime;
+    return out;
   }
 
   function queuedExcept(state, np) {

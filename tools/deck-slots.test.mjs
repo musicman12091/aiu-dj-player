@@ -175,3 +175,26 @@ test('sync with no local Pre-cue still refuses the playing song and arms the nex
   assert.equal(out.preCue.id, 'b');
   assert.equal(out.tracks.find((t) => t.id === 'a').status, 'playing');
 });
+
+test('mixed Suno, YouTube and local audio file tracks preserve trackType and URLs through seal and commitPlayed', () => {
+  const yt = { id: 'yt1', songUuid: 'yt-dQw4w9WgXcQ', trackType: 'youtube', youtubeId: 'dQw4w9WgXcQ', title: 'YouTube · dQw4w9WgXcQ', artist: 'YouTube', originalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', status: 'queued', titled: true };
+  const lf = { id: 'f1', songUuid: 'file-f1', trackType: 'file', fileName: 'tone.wav', fileMime: 'audio/wav', title: 'tone', artist: 'Local Audio', originalUrl: '', status: 'queued', titled: true };
+  const state = { nowPlaying: null, preCue: null, tracks: [row('a', AAA, 'Alpha'), yt, lf] };
+  slots.seal(state);
+  assert.equal(state.preCue.id, 'a');
+  assert.equal(state.preCue.trackType, 'suno');
+  slots.commitPlayed(state, state.tracks[0], 100);
+  assert.equal(state.preCue.id, 'yt1');
+  assert.equal(state.preCue.trackType, 'youtube');
+  assert.equal(state.preCue.youtubeId, 'dQw4w9WgXcQ');
+  assert.equal(state.preCue.originalUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  slots.commitPlayed(state, state.tracks[1], 200);
+  assert.equal(state.nowPlaying.trackType, 'youtube');
+  assert.equal(state.preCue.id, 'f1');
+  assert.equal(state.preCue.trackType, 'file');
+  assert.equal(state.preCue.originalUrl, '');
+  slots.commitPlayed(state, state.tracks[2], 300);
+  assert.equal(state.nowPlaying.trackType, 'file');
+  assert.equal(state.nowPlaying.fileName, 'tone.wav');
+  assert.equal(state.preCue, null);
+});

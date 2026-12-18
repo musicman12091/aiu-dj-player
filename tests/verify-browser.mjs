@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Seeded browser verification for the deck and submit.html (v4.2).
+// Seeded browser verification for the deck and submit.html (v4.3).
 // Drives the box's local Google Chrome over the DevTools protocol on port 9343
 // using Node's built-in WebSocket: no Playwright/Puppeteer install.
 // All non-local network is intercepted: Suno embeds get a stub page, the Worker
@@ -170,6 +170,11 @@ async function onPaused(m) {
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
         body: b64('<!doctype html><title>Suno embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub embed</body>') }, m.sessionId);
+    } else if (/^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\//.test(url)) {
+      embedLoads.push({ phase, url, at: Date.now() });
+      await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+        body: b64('<!doctype html><title>YouTube embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub youtube</body>') }, m.sessionId);
     } else if (/workers\.dev/.test(url)) {
       workerCalls.push({ phase, method, url, headers: p.request.headers || {}, body: p.request.postData || null });
       const r = mockWorker(url, method, p.request.postData);
@@ -542,6 +547,160 @@ async function deckScenario(vp) {
   check(G, 'a 0 console errors / 0 page errors', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
 }
 
+// ---------- Host file dropper + YouTube playback scenario (v4.3) ----------
+async function hostDropperScenario(vp) {
+  const G = 'host-dropper/' + vp;
+  phase = G;
+  await viewport(vp);
+  await navigate(BASE + '__seed');
+  // Deliberately NO host key (Read-only mode) to prove local drops and YouTube work without a host key.
+  await evaluate('localStorage.clear(); sessionStorage.clear(); localStorage.setItem("aiu_worker_url", "https://aiu-dj-worker.musicman12091.workers.dev"); true');
+  const errBefore = errors.length;
+  await navigate(BASE + 'index.html');
+  await sleep(800);
+  await installProbes();
+  const contrast = [];
+
+  // Verify old submit-page redirect note is gone and new dropper + YouTube placeholder are present
+  const ui = await evaluate('(() => { const inp = document.getElementById("inputSunoUrl"); const btn = document.getElementById("btnChooseAudio"); const cs = getComputedStyle(btn); return { ph: inp.placeholder, hasDrop: !!document.getElementById("hostDropZone"), multi: document.getElementById("inputHostAudioFiles").multiple, oldLink: !!document.getElementById("linkSubmitPage"), syncChip: document.getElementById("syncChip").textContent, btnBg: cs.backgroundColor, btnColor: cs.color, btnH: btn.getBoundingClientRect().height }; })()');
+  const rgb = (c) => (c.match(/\d+/g) || []).slice(0, 3).map(Number);
+  const btnRatio = ratio(rgb(ui.btnColor), rgb(ui.btnBg));
+  check(G, 'h0 Suno card updated for Suno/YouTube + multi-file audio dropper; old submit-page note removed; Read-only active; AA contrast',
+    /YouTube/.test(ui.ph) && ui.hasDrop && ui.multi && !ui.oldLink && /Read-only/i.test(ui.syncChip) && ui.btnH >= 40 && btnRatio >= 4.5,
+    { placeholder: ui.ph, syncChip: ui.syncChip, btnHeight: Math.round(ui.btnH) + 'px', btnContrast: btnRatio.toFixed(2) + ':1' });
+
+  // (b) Select real .wav, .ogg, .mp3 files in Read-only mode -> added directly to Playlist
+  const { root } = await S('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await S('DOM.querySelector', { nodeId: root.nodeId, selector: '#inputHostAudioFiles' });
+  await S('DOM.setFileInputFiles', {
+    nodeId,
+    files: [
+      resolve(repo, 'scratch/fixtures/tone.wav'),
+      resolve(repo, 'scratch/fixtures/tone.ogg'),
+      resolve(repo, 'scratch/fixtures/tone.mp3')
+    ]
+  });
+  await sleep(300);
+  const afterFiles = await evaluate('(() => { const s = window.__aiuDeck.getState(); const q = s.tracks.filter((t) => t.status === "queued" && t.trackType === "file"); return { tab: s.activeTab, count: q.length, titles: q.map((t) => t.title), mimes: q.map((t) => t.fileMime), live: window.__aiuDeck.liveObjectUrls(), status: document.getElementById("hostDropStatus").textContent }; })()');
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  check(G, 'b1 selecting .wav/.ogg/.mp3 in Read-only mode adds all 3 directly to Playlist',
+    afterFiles.tab === 'queued' && afterFiles.count === 3 && afterFiles.titles.join(',') === 'tone,tone,tone' && afterFiles.live === 3, afterFiles);
+
+  // Also check empty-MIME + MIME-variant acceptance and invalid extension/MIME rejection (e)
+  const valCases = await evaluate('(() => { const v = window.__aiuDeck.validateHostAudioFile; return { wav: v({ name: "a.wav", type: "audio/wav", size: 64 }).ok, xwav: v({ name: "b.wav", type: "audio/x-wav", size: 64 }).ok, ogg: v({ name: "c.ogg", type: "audio/ogg", size: 64 }).ok, mp3: v({ name: "d.mp3", type: "audio/mpeg", size: 64 }).ok, emptyMimeWav: v({ name: "e.wav", type: "", size: 64 }).ok, emptyMimeMp3: v({ name: "f.mp3", type: "", size: 64 }).ok, badTxt: !v({ name: "notes.txt", type: "text/plain", size: 64 }).ok, badFlac: !v({ name: "song.flac", type: "audio/flac", size: 64 }).ok, badMime: !v({ name: "fake.mp3", type: "video/mp4", size: 64 }).ok, emptySize: !v({ name: "zero.wav", type: "audio/wav", size: 0 }).ok }; })()');
+  // Trigger real invalid file pick through #inputHostAudioFiles to verify UI rejection message
+  await S('DOM.setFileInputFiles', { nodeId, files: [resolve(repo, 'scratch/fixtures/notes.txt'), resolve(repo, 'scratch/fixtures/tone.flac')] });
+  await sleep(200);
+  const rejUi = await evaluate('({ isErr: document.getElementById("hostDropStatus").classList.contains("is-error"), msg: document.getElementById("hostDropStatus").textContent, count: window.__aiuDeck.getState().tracks.length })');
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  check(G, 'e invalid extensions (.txt, .flac) and bad MIME rejected cleanly with non-blocking message; empty MIME with valid ext accepted',
+    Object.values(valCases).every(Boolean) && rejUi.isErr && /Unsupported file/.test(rejUi.msg) && rejUi.count === 3, Object.assign({}, valCases, rejUi));
+
+  // (c) Paste all 4 YouTube URL formats + a Suno URL -> YouTube goes to Playlist, Suno goes to Pending
+  const addLink = async (text, artist) => {
+    await evaluate('(() => { document.getElementById("inputSunoUrl").value = ' + JSON.stringify(text) + '; document.getElementById("inputArtistName").value = ' + JSON.stringify(artist || '') + '; return true; })()');
+    await click('#btnFetchAndSubmit');
+    await sleep(200);
+  };
+  await addLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'Rick');
+  await addLink('https://youtu.be/9bZkp7q19f0');
+  await addLink('https://www.youtube.com/shorts/aqz-KE-bpKQ');
+  await addLink('https://music.youtube.com/watch?v=kJQP7kiw5Fk');
+  await addLink('https://suno.com/song/22222222-3333-4444-8555-666666666666', '@SunoTest');
+  const afterLinks = await evaluate('(() => { const s = window.__aiuDeck.getState(); return { yt: s.tracks.filter((t) => t.trackType === "youtube" && t.status === "queued").map((t) => t.youtubeId + ":" + t.artist), suno: s.tracks.filter((t) => t.trackType === "suno" && t.status === "incoming").map((t) => t.songUuid) }; })()');
+  check(G, 'c all 4 YouTube URL variants add YouTube tracks to Playlist (even in Read-only) without breaking Suno URLs',
+    afterLinks.yt.length === 4 && afterLinks.yt[0] === 'dQw4w9WgXcQ:Rick' && afterLinks.yt.some((x) => /^9bZkp7q19f0:/.test(x)) && afterLinks.yt.some((x) => /^aqz-KE-bpKQ:/.test(x)) && afterLinks.yt.some((x) => /^kJQP7kiw5Fk:/.test(x)) && afterLinks.suno.length === 1,
+    afterLinks);
+
+  // Move the Suno track to Playlist so we can test mutual exclusion across all 3 sources
+  await evaluate('(() => { const btn = document.querySelector("#queueListContainer [data-action=add-queue]"); if (btn) btn.click(); return true; })()');
+  await sleep(150);
+  await click('#tabPlaylist');
+  await sleep(150);
+
+  // (b2 + d) Play local audio file -> loads into <audio> with loop === false, Suno & YouTube stopped/hidden
+  const playByType = async (type) => {
+    const ok = await evaluate('(() => { const s = window.__aiuDeck.getState(); const t = s.tracks.find((x) => x.status === "queued" && x.trackType === ' + JSON.stringify(type) + '); if (!t) return false; if (s.preCue && s.preCue.id === t.id) { document.getElementById("btnAdvanceNext").click(); return true; } const btn = document.querySelector("#queueListContainer [data-action=play-now][data-id=\\"" + t.id + "\\"]"); if (btn) { btn.click(); return true; } return false; })()');
+    await sleep(350);
+    return ok;
+  };
+  const stageExpr = '(() => { const a = document.getElementById("nativeAudioPlayer"); const yt = document.getElementById("youtubeEmbedFrame"); const ytW = document.getElementById("youtubeWrap"); const su = document.getElementById("sunoEmbedFrame"); const suW = document.getElementById("embedWrap"); return { mode: window.__aiuDeck.player.mode, audioSrc: a.getAttribute("src") || "", audioHidden: a.classList.contains("hidden"), audioLoop: a.loop, audioPaused: a.paused, ytSrc: yt.getAttribute("src") || "", ytHidden: ytW.classList.contains("hidden"), sunoSrc: su.getAttribute("src") || "", sunoHidden: suW.classList.contains("hidden"), extHidden: document.getElementById("npExternalLink").classList.contains("hidden"), extText: document.getElementById("npExternalLink").textContent.trim() }; })()';
+
+  await playByType('file');
+  const stFile = await evaluate(stageExpr);
+  await shot('host-dropper-' + vp + '-audio');
+  check(G, 'b2 local audio loads into <audio> with blob: src, loop === false; Suno & YouTube stopped and hidden',
+    stFile.mode === 'native' && /^blob:/.test(stFile.audioSrc) && !stFile.audioHidden && stFile.audioLoop === false && stFile.ytSrc === 'about:blank' && stFile.ytHidden && stFile.sunoSrc === 'about:blank' && stFile.sunoHidden && stFile.extHidden,
+    stFile);
+
+  // (d1) Switch Local Audio -> YouTube: <audio> paused/cleared/hidden, YouTube active with enablejsapi=1&loop=0
+  await playByType('youtube');
+  const stYt = await evaluate(stageExpr);
+  await shot('host-dropper-' + vp + '-youtube');
+  check(G, 'd1 switch Local Audio → YouTube stops/hides <audio> and Suno; YouTube iframe loads with enablejsapi=1 & loop=0',
+    stYt.mode === 'youtube' && stYt.audioSrc === '' && stYt.audioHidden && stYt.audioPaused && /^https:\/\/www\.youtube\.com\/embed\/[A-Za-z0-9_-]{11}\?/.test(stYt.ytSrc) && /enablejsapi=1/.test(stYt.ytSrc) && /loop=0/.test(stYt.ytSrc) && !stYt.ytHidden && stYt.sunoSrc === 'about:blank' && stYt.sunoHidden && !stYt.extHidden && stYt.extText === 'YouTube ↗',
+    stYt);
+
+  // Pause on End (Auto-Next OFF) on YouTube ended message -> pauses, does NOT advance
+  const npBeforeYtEnd = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
+  await evaluate('(() => { window.postMessage(JSON.stringify({ event: "onStateChange", info: 0 }), location.origin); return true; })()');
+  await sleep(250);
+  const afterYtPause = await evaluate('({ np: window.__aiuDeck.getState().nowPlaying.id, ended: !!window.__aiuDeck.player.embedEnded, reason: window.__aiuDeck.player.endedReason, ytSrc: document.getElementById("youtubeEmbedFrame").getAttribute("src") })');
+  check(G, 'd2 Auto-Next OFF: YouTube ENDED (info: 0) pauses without advancing or replaying',
+    afterYtPause.np === npBeforeYtEnd && afterYtPause.ended && afterYtPause.reason === 'pause-on-end' && /autoplay=0/.test(afterYtPause.ytSrc), afterYtPause);
+
+  // Auto-Next ON: YouTube ENDED advances to next track
+  await click('#btnAutoToggle');
+  await playByType('youtube');
+  const npBeforeYtAuto = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
+  await evaluate('(() => { window.postMessage(JSON.stringify({ event: "onStateChange", info: 0 }), location.origin); return true; })()');
+  await sleep(350);
+  const npAfterYtAuto = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
+  check(G, 'd3 Auto-Next ON: YouTube ENDED (info: 0) advances to the next queued track',
+    !!npAfterYtAuto && npAfterYtAuto !== npBeforeYtAuto, { before: npBeforeYtAuto, after: npAfterYtAuto });
+
+  // Switch YouTube -> Suno: YouTube & <audio> stopped/hidden, Suno active
+  await playByType('suno');
+  const stSuno = await evaluate(stageExpr);
+  check(G, 'd4 switch YouTube → Suno stops/hides YouTube and <audio>; Suno iframe active',
+    stSuno.mode === 'embed' && stSuno.ytSrc === 'about:blank' && stSuno.ytHidden && stSuno.audioSrc === '' && stSuno.audioHidden && /\/embed\/22222222-/.test(stSuno.sunoSrc) && !stSuno.sunoHidden,
+    stSuno);
+
+  // Switch Suno -> Local Audio: Suno stopped/hidden, <audio> active, and <audio> ended advances when Auto-Next ON
+  await playByType('file');
+  const stFile2 = await evaluate(stageExpr);
+  const npBeforeAudioEnd = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
+  await evaluate('(() => { document.getElementById("nativeAudioPlayer").dispatchEvent(new Event("ended")); return true; })()');
+  await sleep(350);
+  const npAfterAudioEnd = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
+  check(G, 'd5 switch Suno → Local Audio stops/hides Suno; Auto-Next ON advances on <audio> ended',
+    stFile2.mode === 'native' && stFile2.sunoSrc === 'about:blank' && stFile2.sunoHidden && !!npAfterAudioEnd && npAfterAudioEnd !== npBeforeAudioEnd,
+    { sunoSrc: stFile2.sunoSrc, before: npBeforeAudioEnd, after: npAfterAudioEnd });
+
+  // ObjectURL revocation on confirmed Reset
+  const liveBeforeReset = await evaluate('window.__aiuDeck.liveObjectUrls()');
+  await click('#btnReset');
+  await click('#btnResetConfirm');
+  await sleep(300);
+  const liveAfterReset = await evaluate('window.__aiuDeck.liveObjectUrls()');
+  check(G, 'f2 confirmed Reset revokes all local file ObjectURLs',
+    liveBeforeReset >= 1 && liveAfterReset === 0, { before: liveBeforeReset, after: liveAfterReset });
+
+  // Reload resilience: seed an expired local file track in localStorage and reload -> dropped gracefully, 0 errors
+  await evaluate('(() => { localStorage.setItem("aiu_a57_dj_deck_v2", JSON.stringify({ activeTab: "queued", nowPlaying: { id: "trk_dead", songUuid: "file-dead", trackType: "file", title: "Gone" }, preCue: null, tracks: [{ id: "trk_dead", songUuid: "file-dead", trackType: "file", title: "Gone", artist: "Local Audio", status: "queued" }, { id: "trk_yt_keep", songUuid: "yt-dQw4w9WgXcQ", trackType: "youtube", youtubeId: "dQw4w9WgXcQ", title: "Kept YT", artist: "YouTube", status: "queued" }] })); return true; })()');
+  await navigate(BASE + 'index.html');
+  await sleep(600);
+  await installProbes();
+  const afterReload = await evaluate('(() => { const s = window.__aiuDeck.getState(); return { np: s.nowPlaying, tracks: s.tracks.map((t) => t.id + ":" + t.trackType) }; })()');
+  check(G, 'f3 reload drops expired local file tracks gracefully without crashing while keeping YouTube tracks',
+    afterReload.np === null && afterReload.tracks.length === 1 && afterReload.tracks[0] === 'trk_yt_keep:youtube', afterReload);
+
+  const all = contrast.reduce((a, c) => ({ checked: a.checked + c.checked, min: Math.min(a.min, c.min), minAt: c.min < a.min ? c.minAt : a.minAt, failures: a.failures.concat(c.failures) }), { checked: 0, min: 99, minAt: '', failures: [] });
+  check(G, 'f4 WCAG AA text contrast on host dropper + status/error states', all.failures.length === 0, { textNodesChecked: all.checked, minRatio: all.min, minAt: all.minAt, failures: all.failures.slice(0, 6) });
+  const mine = errors.slice(errBefore);
+  check(G, 'a 0 console errors / 0 page errors', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
+}
+
 // ---------- submit.html scenario ----------
 async function submitScenario(vp) {
   const G = 'submit/' + vp;
@@ -755,6 +914,7 @@ try {
   log('chrome ready');
   for (const vp of ['desktop', 'mobile']) {
     await deckScenario(vp);
+    await hostDropperScenario(vp);
     await submitScenario(vp);
   }
 } catch (err) {

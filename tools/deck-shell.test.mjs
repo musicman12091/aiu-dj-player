@@ -130,7 +130,7 @@ test('v4.1+: no visible AIU / AUI / "AI: Underground" text in titles, metas, bad
   assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
 });
 
-test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v3', () => {
+test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v4', () => {
   for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
   const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
   for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
@@ -142,7 +142,7 @@ test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v3', () 
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v3';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v4';/);
 });
 
 test('v4.2: guest page has no way back to the deck and no developer wording', () => {
@@ -183,4 +183,22 @@ test('v4.2: deck Reset clears the shared queue honestly (POST /reset when listed
   assert.match(indexHtml, /body: JSON\.stringify\(\{ confirm: 'reset-all' \}\)/);
   assert.match(indexHtml, /const pushed = await pushQueue\(false\);/);
   assert.match(indexHtml, /Reset: lists and history cleared on this device only/);
+});
+
+test('v4.3: host audio file dropper + YouTube player inside Suno card, mutual exclusion, ObjectURL cleanup', () => {
+  const page = outsideCompiledCss(indexHtml);
+  assert.match(page, /id="hostDropZone"/);
+  assert.match(page, /id="inputHostAudioFiles"[^>]*multiple/);
+  assert.match(page, /id="btnChooseAudio"[^>]*>\s*Drop or Choose Audio \(\.wav, \.ogg, \.mp3\)\s*<\/button>/);
+  assert.match(page, /placeholder="Paste Suno or YouTube link\(s\)\.\.\."/);
+  assert.doesNotMatch(page, /linkSubmitPage|standalone submit page/);
+  assert.match(page, /id="youtubeWrap"/);
+  assert.match(page, /id="youtubeEmbedFrame"/);
+  assert.match(indexHtml, /enablejsapi=1/);
+  assert.match(indexHtml, /loop=0/);
+  assert.match(indexHtml, /function stopAllPlayers\(\)/);
+  assert.match(indexHtml, /if \(ytState === 0\) onTrackEnded\('youtube-ended'\);/);
+  assert.match(indexHtml, /window\.addEventListener\('pagehide', revokeObjectUrls\);/);
+  assert.match(indexHtml, /window\.addEventListener\('beforeunload', revokeObjectUrls\);/);
+  assert.match(indexHtml, /const DEFAULT_WORKER_URL = 'https:\/\/aiu-dj-worker\.musicman12091\.workers\.dev';/);
 });
