@@ -47,9 +47,11 @@ test('host deck has no visualizer DOM, shaders, or audio-hook script', () => {
   assert.match(page, /id="btnHold"/);
   assert.match(page, /id="btnPlus30"/);
   assert.match(page, /id="addLinkForm"/);
-  assert.match(page, /data-tab="incoming"/);
-  assert.match(page, /data-tab="queued"/);
-  assert.match(page, /data-tab="failed"/);
+  assert.doesNotMatch(page, /data-tab="incoming"/);
+  assert.match(page, /id="activePlaylistSection"/);
+  assert.match(page, /id="historyDrawer"/);
+  assert.match(page, /data-drawer="played"/);
+  assert.match(page, /data-drawer="failed"/);
   assert.match(page, /function startEmbedFrameClock/);
   assert.match(page, /function maybeEmbedAdvance/);
 });
@@ -130,7 +132,7 @@ test('v4.1+: no visible AIU / AUI / "AI: Underground" text in titles, metas, bad
   assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
 });
 
-test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v4', () => {
+test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v5', () => {
   for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
   const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
   for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
@@ -142,7 +144,7 @@ test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v4', () 
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v4';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v5';/);
 });
 
 test('v4.2: guest page has no way back to the deck and no developer wording', () => {
@@ -177,12 +179,14 @@ test('v4.2: no hard-coded /aiu-dj-player/ paths in the app files', () => {
   }
 });
 
-test('v4.2: deck Reset clears the shared queue honestly (POST /reset when listed, else the empty queue)', () => {
-  assert.match(indexHtml, /async function resetRemote\(\)/);
-  assert.match(indexHtml, /hb\.endpoints\.indexOf\('\/reset'\) !== -1/);
-  assert.match(indexHtml, /body: JSON\.stringify\(\{ confirm: 'reset-all' \}\)/);
-  assert.match(indexHtml, /const pushed = await pushQueue\(false\);/);
-  assert.match(indexHtml, /Reset: lists and history cleared on this device only/);
+test('v5.0: deck Reset is local-only (stops players, blanks Pre-cue, revokes ObjectURLs, clears RESET_KEYS, zero remote KV calls)', () => {
+  assert.match(indexHtml, /function resetDeck\(\)/);
+  assert.match(indexHtml, /stopAllPlayers\(\);/);
+  assert.match(indexHtml, /blankPreCueEmbed\(\);/);
+  assert.match(indexHtml, /revokeObjectUrls\(\);/);
+  assert.match(indexHtml, /RESET_KEYS\.forEach/);
+  assert.doesNotMatch(indexHtml, /\/reset/);
+  assert.doesNotMatch(indexHtml, /resetRemote/);
 });
 
 test('v4.3: host audio file dropper + YouTube player inside Suno card, mutual exclusion, ObjectURL cleanup', () => {
@@ -190,7 +194,7 @@ test('v4.3: host audio file dropper + YouTube player inside Suno card, mutual ex
   assert.match(page, /id="hostDropZone"/);
   assert.match(page, /id="inputHostAudioFiles"[^>]*multiple/);
   assert.match(page, /id="btnChooseAudio"[^>]*>\s*Drop or Choose Audio \(\.wav, \.ogg, \.mp3\)\s*<\/button>/);
-  assert.match(page, /placeholder="Paste Suno or YouTube link\(s\)\.\.\."/);
+  assert.match(page, /placeholder="Paste Discord chat, Suno, or YouTube link\(s\)\.\.\."/);
   assert.doesNotMatch(page, /linkSubmitPage|standalone submit page/);
   assert.match(page, /id="youtubeWrap"/);
   assert.match(page, /id="youtubeEmbedFrame"/);
@@ -201,4 +205,26 @@ test('v4.3: host audio file dropper + YouTube player inside Suno card, mutual ex
   assert.match(indexHtml, /window\.addEventListener\('pagehide', revokeObjectUrls\);/);
   assert.match(indexHtml, /window\.addEventListener\('beforeunload', revokeObjectUrls\);/);
   assert.match(indexHtml, /const DEFAULT_WORKER_URL = 'https:\/\/aiu-dj-worker\.musicman12091\.workers\.dev';/);
+});
+
+test('v5.0: local-only PC host deck — zero guest UI, zero Pending, zero KV sync, cover art & runtimes', () => {
+  const page = outsideCompiledCss(indexHtml);
+  assert.doesNotMatch(page, /Copy guest link/i);
+  assert.doesNotMatch(page, /submit\.html/i);
+  assert.doesNotMatch(page, /id="tabPending"/);
+  assert.doesNotMatch(page, /id="btnCopyGuestLink"/);
+  assert.doesNotMatch(page, /Read-only \(no host key\)/);
+  assert.doesNotMatch(page, /async function pushQueue/);
+  assert.doesNotMatch(page, /async function pullQueue/);
+  assert.doesNotMatch(page, /async function pollInbox/);
+  assert.doesNotMatch(page, /async function resetRemote/);
+  assert.match(page, /id="npCoverWrap"/);
+  assert.match(page, /id="preCueCoverWrap"/);
+  assert.match(page, /id="npRuntime"/);
+  assert.match(page, /id="preCueRuntime"/);
+  assert.match(page, /id="playlistTotalRuntime"/);
+  assert.match(page, /function probeLocalFileDuration/);
+  assert.match(page, /function swapToUpNext/);
+  assert.match(page, /data-action="swap-up-next"/);
+  assert.match(page, /const LOOKUP_TIMEOUT_MS = 8000;/);
 });

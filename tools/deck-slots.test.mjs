@@ -198,3 +198,40 @@ test('mixed Suno, YouTube and local audio file tracks preserve trackType and URL
   assert.equal(state.nowPlaying.fileName, 'tone.wav');
   assert.equal(state.preCue, null);
 });
+
+test('v5.0 swapToPreCue: swaps with populated preCue (displaced moves to playlist[0]) and handles null preCue without inserting null', () => {
+  const yt = { id: 'yt1', songUuid: 'yt-dQw4w9WgXcQ', trackType: 'youtube', source: 'youtube', youtubeId: 'dQw4w9WgXcQ', title: 'YouTube Track', artist: 'YouTube', originalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', status: 'queued', titled: true };
+  const lf = { id: 'f1', songUuid: 'file-f1', trackType: 'file', source: 'file', fileName: 'drop.mp3', fileMime: 'audio/mpeg', title: 'drop', artist: 'Local Audio', originalUrl: '', status: 'queued', titled: true };
+
+  // Case A: preCue is null -> promote chosen without inserting null
+  const stateNull = {
+    nowPlaying: row('np', AAA, 'Now Playing', 'playing'),
+    preCue: null,
+    tracks: [row('np', AAA, 'Now Playing', 'playing'), row('b', BBB, 'Bravo', 'queued'), yt, lf]
+  };
+  const rNull = slots.swapToPreCue(stateNull, 'f1');
+  assert.equal(rNull.swapped, true);
+  assert.equal(rNull.displaced, null);
+  assert.equal(stateNull.preCue.id, 'f1');
+  assert.equal(stateNull.preCue.source, 'file');
+  const remNull = slots.remainingPlaylist(stateNull);
+  assert.equal(remNull.some((t) => t === null || t === undefined), false);
+  assert.deepEqual(remNull.map((t) => t.id), ['b', 'yt1']);
+
+  // Case B: preCue is populated (f1) -> swap yt1 into preCue, displaced f1 lands at playlist[0]
+  const rPop = slots.swapToPreCue(stateNull, 'yt1');
+  assert.equal(rPop.swapped, true);
+  assert.equal(rPop.displaced.id, 'f1');
+  assert.equal(stateNull.preCue.id, 'yt1');
+  assert.equal(stateNull.preCue.source, 'youtube');
+  const remPop = slots.remainingPlaylist(stateNull);
+  assert.equal(remPop.some((t) => t === null || t === undefined), false);
+  assert.deepEqual(remPop.map((t) => t.id), ['f1', 'b']);
+
+  // Case C: swap Suno track b into preCue -> displaced yt1 moves to playlist[0], source === 'suno'
+  const rSuno = slots.swapToPreCue(stateNull, 'b');
+  assert.equal(rSuno.swapped, true);
+  assert.equal(stateNull.preCue.id, 'b');
+  assert.equal(stateNull.preCue.source, 'suno');
+  assert.deepEqual(slots.remainingPlaylist(stateNull).map((t) => t.id), ['yt1', 'f1']);
+});

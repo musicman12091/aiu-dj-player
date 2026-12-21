@@ -7,8 +7,9 @@
   if (root) root.AiuSlots = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   function inferTrackType(track) {
-    if (track && (track.trackType === 'youtube' || track.trackType === 'file' || track.trackType === 'suno')) {
-      return track.trackType;
+    if (track) {
+      var s = track.source || track.trackType;
+      if (s === 'youtube' || s === 'file' || s === 'suno') return s;
     }
     var uuid = (track && track.songUuid) || '';
     if (uuid.indexOf('yt-') === 0) return 'youtube';
@@ -25,15 +26,19 @@
       : ttype === 'file'
       ? ''
       : (uuid ? 'https://suno.com/song/' + uuid : '');
+    var dur = typeof track.durationSeconds === 'number' && isFinite(track.durationSeconds) && track.durationSeconds > 0
+      ? track.durationSeconds
+      : null;
     var out = {
       id: track.id,
       songUuid: uuid,
       trackType: ttype,
+      source: ttype,
       title: track.title,
       artist: track.artist,
       originalUrl: track.originalUrl || defaultUrl,
       startedAt: track.startedAt || null,
-      durationSeconds: track.durationSeconds || null,
+      durationSeconds: dur,
       coverUrl: track.coverUrl || null,
       submittedBy: track.submittedBy || null,
       blurb: track.blurb || null
@@ -51,6 +56,22 @@
       var t = tracks[i];
       if (!t || t.status !== 'queued') continue;
       if (np && t.id === np.id) continue;
+      out.push(t);
+    }
+    return out;
+  }
+
+  // Remaining Active Playlist rows (all queued tracks except the currently armed Pre-cue).
+  function remainingPlaylist(state) {
+    var out = [];
+    var tracks = (state && state.tracks) || [];
+    var cueId = state && state.preCue ? state.preCue.id : null;
+    var npId = state && state.nowPlaying ? state.nowPlaying.id : null;
+    for (var i = 0; i < tracks.length; i++) {
+      var t = tracks[i];
+      if (!t || t.status !== 'queued') continue;
+      if (npId && t.id === npId) continue;
+      if (cueId && t.id === cueId) continue;
       out.push(t);
     }
     return out;
@@ -91,6 +112,8 @@
   // The audible row is "playing". A Pre-cue that points at it is dropped.
   function normalize(state) {
     if (!state.tracks) state.tracks = [];
+    // Purge any accidental null/falsy entries
+    state.tracks = state.tracks.filter(Boolean);
     var np = state.nowPlaying;
     if (np && np.id) {
       for (var i = 0; i < state.tracks.length; i++) {
@@ -125,6 +148,65 @@
     normalize(state);
     fillPreCue(state);
     return state;
+  }
+
+  // Null-safe 1-click Swap to Up Next:
+  // - If state.preCue exists (and has a queued row): displace old preCue to playlist[0]
+  //   and promote the chosen track to state.preCue.
+  // - If state.preCue is null: promote chosen track to state.preCue and splice it out of
+  //   remainingPlaylist (never insert null into state.tracks).
+  function swapToPreCue(state, trackId) {
+    if (!state || !state.tracks || !trackId) return { swapped: false, preCue: state ? state.preCue : null, displaced: null };
+    state.tracks = state.tracks.filter(Boolean);
+    var chosenIdx = -1;
+    for (var i = 0; i < state.tracks.length; i++) {
+      if (state.tracks[i] && state.tracks[i].id === trackId) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    if (chosenIdx === -1) return { swapped: false, preCue: state.preCue || null, displaced: null };
+    var chosen = state.tracks[chosenIdx];
+    if (chosen.status !== 'queued') return { swapped: false, preCue: state.preCue || null, displaced: null };
+    if (state.nowPlaying && state.nowPlaying.id === chosen.id) return { swapped: false, preCue: state.preCue || null, displaced: null };
+    if (state.preCue && state.preCue.id === chosen.id) return { swapped: false, preCue: state.preCue, displaced: null };
+
+    var oldCueRow = state.preCue ? rowById(state, state.preCue.id) : null;
+    if (oldCueRow && oldCueRow.status !== 'queued') oldCueRow = null;
+
+    // Remove chosen from its current position
+    state.tracks.splice(chosenIdx, 1);
+
+    // If an old preCue existed, remove it from its old position so we can place it at playlist[0]
+    if (oldCueRow) {
+      var oldIdx = state.tracks.indexOf(oldCueRow);
+      if (oldIdx !== -1) state.tracks.splice(oldIdx, 1);
+    }
+
+    // Find the first remaining queued index
+    var firstQueuedIdx = -1;
+    for (var j = 0; j < state.tracks.length; j++) {
+      if (state.tracks[j] && state.tracks[j].status === 'queued') {
+        firstQueuedIdx = j;
+        break;
+      }
+    }
+    var insertAt = firstQueuedIdx === -1 ? state.tracks.length : firstQueuedIdx;
+
+    if (oldCueRow) {
+      // chosen (new preCue) sits before oldCueRow, so oldCueRow is playlist[0]
+      state.tracks.splice(insertAt, 0, chosen, oldCueRow);
+    } else {
+      // No old preCue: chosen becomes preCue (and is excluded from remainingPlaylist); no null inserted
+      state.tracks.splice(insertAt, 0, chosen);
+    }
+
+    state.preCue = snapshot(chosen);
+    return {
+      swapped: true,
+      preCue: state.preCue,
+      displaced: oldCueRow ? snapshot(oldCueRow) : null
+    };
   }
 
   function archivePrevious(state, incoming, now) {
@@ -189,9 +271,11 @@
 
   return {
     snapshot: snapshot,
+    remainingPlaylist: remainingPlaylist,
     normalize: normalize,
     fillPreCue: fillPreCue,
     seal: seal,
+    swapToPreCue: swapToPreCue,
     commitPlayed: commitPlayed,
     reconcileRemote: reconcileRemote
   };

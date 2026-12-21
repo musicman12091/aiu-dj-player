@@ -145,6 +145,40 @@ function mockWorker(url, method, postData) {
     return J(200, { ok: true, updatedAt: Date.now(), inboxDeleted: 2, uploadsDeleted: 0 });
   }
   if (u.pathname === '/inbox' && method === 'GET') return J(200, { ok: true, items: [], withdrawn: [], marker: 0 });
+  if (u.pathname === '/resolve' && method === 'GET') {
+    const target = u.searchParams.get('url') || '';
+    if (/hang|timeout/i.test(target)) {
+      return { hang: true };
+    }
+    const um = target.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    if (um) {
+      const id = um[0].toLowerCase();
+      return J(200, {
+        ok: true,
+        songUuid: id,
+        title: 'Resolved ' + id.slice(0, 8),
+        artist: '@ResolvedArtist',
+        durationSeconds: 185,
+        coverUrl: 'https://cdn2.suno.ai/image_' + id + '.jpeg'
+      });
+    }
+    if (/\/s\/([A-Za-z0-9_-]+)/.test(target)) {
+      const code = target.match(/\/s\/([A-Za-z0-9_-]+)/)[1];
+      if (code === 'ResolveFast1') {
+        const id = '99999999-8888-4777-8666-555555555555';
+        return J(200, {
+          ok: true,
+          songUuid: id,
+          title: 'Short Resolved Track',
+          artist: '@ShortArtist',
+          durationSeconds: 142,
+          coverUrl: 'https://cdn2.suno.ai/image_' + id + '.jpeg'
+        });
+      }
+      return { status: 504, body: JSON.stringify({ ok: false, error: 'timeout' }) };
+    }
+    return J(400, { ok: false, error: 'not_a_song_link' });
+  }
   if (u.pathname === '/playlist') {
     return J(200, { ok: true, submissionsOpen: true, inboxOpen: true, nowPlaying: null, upNext: [], recent: [], pendingCount: 0, pendingSongs: [], playedSongs: [] });
   }
@@ -175,9 +209,21 @@ async function onPaused(m) {
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
         body: b64('<!doctype html><title>YouTube embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub youtube</body>') }, m.sessionId);
+    } else if (/^https:\/\/(?:cdn2\.suno\.ai\/image_|i\.ytimg\.com\/vi\/)/.test(url)) {
+      const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+      await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'image/png' }],
+        body: png1x1 }, m.sessionId);
     } else if (/workers\.dev/.test(url)) {
       workerCalls.push({ phase, method, url, headers: p.request.headers || {}, body: p.request.postData || null });
       const r = mockWorker(url, method, p.request.postData);
+      if (r && r.hang) {
+        // Hold open >8s so index.html's own 8s AbortController timeout aborts it cleanly (never hits network)
+        setTimeout(() => {
+          cdp.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Aborted' }, m.sessionId).catch(() => {});
+        }, 10000);
+        return;
+      }
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: r.status,
         responseHeaders: cors.concat([{ name: 'Content-Type', value: 'application/json' }]), body: b64(r.body) }, m.sessionId);
     } else {
@@ -382,7 +428,7 @@ const LIST_KEYS = ['aiu_a57_dj_deck_v2'].concat(Object.keys(LEGACY));
 async function seed() {
   await navigate(BASE + '__seed');
   const data = Object.assign({}, LEGACY, KEEP, { aiu_a57_dj_deck_v2: JSON.stringify(seedState()) });
-  await evaluate('localStorage.clear(); sessionStorage.clear(); const d = ' + JSON.stringify(data) + '; for (const k in d) localStorage.setItem(k, d[k]); true');
+  await evaluate('(() => { localStorage.clear(); sessionStorage.clear(); const d = ' + JSON.stringify(data) + '; for (const k in d) localStorage.setItem(k, d[k]); return true; })()');
 }
 const stateExpr = '(() => { const s = window.__aiuDeck.getState(); return { tracks: s.tracks.length, np: s.nowPlaying && s.nowPlaying.id, cue: s.preCue && s.preCue.id, played: s.tracks.filter((t) => t.status === "played").map((t) => t.id), queued: s.tracks.filter((t) => t.status === "queued").map((t) => t.id), ended: !!window.__aiuDeck.player.embedEnded, endedReason: window.__aiuDeck.player.endedReason || null, src: document.getElementById("sunoEmbedFrame").getAttribute("src"), auto: window.__aiuDeck.autoNext() }; })()';
 const keysExpr = '(() => { const o = {}; for (const k of ' + JSON.stringify(LIST_KEYS.concat(Object.keys(KEEP), ['aiu_auto_next_v2'])) + ') o[k] = localStorage.getItem(k); return o; })()';
@@ -418,11 +464,15 @@ async function deckScenario(vp) {
   const hits = await evaluate('window.__probe.tagScan()');
   check(G, 'b no visible aiu/aui/"AI: Underground"', hits.length === 0, hits.length ? hits : 'title="' + (await evaluate('document.title')) + '"');
   const contrast = [];
-  for (const tab of ['#tabPending', '#tabPlaylist', '#tabPlayed', '#tabFailed']) {
+  contrast.push(await evaluate('window.__probe.contrast()'));
+  await evaluate('window.scrollTo(0, 0)');
+  await shot('deck-' + vp + '-playlist');
+  await evaluate('document.getElementById("historyDrawer").open = true; true');
+  for (const tab of ['#tabPlayed', '#tabFailed']) {
     await click(tab);
     contrast.push(await evaluate('window.__probe.contrast()'));
-    if (tab === '#tabPlaylist') { await evaluate('window.scrollTo(0, 0)'); await shot('deck-' + vp + '-playlist'); }
   }
+  await evaluate('document.getElementById("historyDrawer").open = false; true');
 
   // (c) one unconfirmed Reset click keeps everything
   phase = G + '/reset-unconfirmed';
@@ -433,13 +483,13 @@ async function deckScenario(vp) {
   await shot('deck-' + vp + '-reset-dialog');
   st = await evaluate(stateExpr);
   const keysMid = await evaluate(keysExpr);
-  check(G, 'c1 single Reset click only opens the confirm dialog; lists + legacy keys intact',
-    modalOpen && st.tracks === 8 && st.np === 'trk_seed_0' && LIST_KEYS.every((k) => keysMid[k] !== null && keysMid[k] === keysBefore[k]),
+  check(G, 'c1 single Reset click only opens the confirm dialog; lists + legacy keys intact (stale v4 incoming dropped)',
+    modalOpen && st.tracks === 7 && st.np === 'trk_seed_0' && LIST_KEYS.every((k) => keysMid[k] !== null && keysMid[k] === keysBefore[k]),
     { modalOpen, tracks: st.tracks, listKeysPresent: LIST_KEYS.filter((k) => keysMid[k] !== null).length + '/' + LIST_KEYS.length });
   await click('#btnResetCancel');
   await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   st = await evaluate(stateExpr);
-  check(G, 'c2 Cancel closes the dialog without wiping', (await evaluate('document.getElementById("resetModal").classList.contains("hidden")')) && st.tracks === 8);
+  check(G, 'c2 Cancel closes the dialog without wiping', (await evaluate('document.getElementById("resetModal").classList.contains("hidden")')) && st.tracks === 7);
 
   // (d) Next works (real click), ended pauses by default
   phase = G + '/next';
@@ -494,7 +544,7 @@ async function deckScenario(vp) {
   await sleep(300);
   st = await evaluate(stateExpr);
   let keys = await evaluate(keysExpr);
-  const domCounts = await evaluate('["countIncoming","countQueued","countPlayed","countFailed"].map((id) => document.getElementById(id).textContent.trim())');
+  const domCounts = await evaluate('["countQueued","countPlayed","countFailed"].map((id) => document.getElementById(id).textContent.trim())');
   const storedNow = keys.aiu_a57_dj_deck_v2 ? JSON.parse(keys.aiu_a57_dj_deck_v2) : null;
   check(G, 'c3 confirmed Reset clears memory, current + N-1 keys and the UI; stops playback',
     st.tracks === 0 && !st.np && !st.cue && st.src === 'about:blank' && Object.keys(LEGACY).every((k) => keys[k] === null) && (!storedNow || (storedNow.tracks.length === 0 && !storedNow.nowPlaying)) && domCounts.every((c) => c === '0'),
@@ -508,36 +558,9 @@ async function deckScenario(vp) {
   keys = await evaluate(keysExpr);
   check(G, 'c5 still empty after reload', st.tracks === 0 && !st.np && Object.keys(LEGACY).every((k) => keys[k] === null) && (await evaluate('document.getElementById("countPlayed").textContent.trim()')) === '0', { tracks: st.tracks, np: st.np });
 
-  // (e) Reset with a host key also clears the shared queue (mocked Worker, both capability paths)
-  for (const [mode, expect] of [['3.4.1', 'queue'], ['3.5.0', 'full']]) {
-    phase = G + '/reset-remote-' + mode;
-    mockMode.health = mode;
-    await seed();
-    await evaluate('localStorage.setItem("aiu_host_key", "test-host-key-not-a-secret"); true');
-    await navigate(BASE + 'index.html');
-    await sleep(900);
-    await installProbes();
-    Object.assign(mockServer, { tracks: 8, inbox: 2, withdrawn: 1 });
-    const from = workerCalls.length;
-    await click('#btnReset');
-    await click('#btnResetConfirm');
-    await until('/^Reset: cleared on this device (and|\\.)/.test(document.getElementById("statusText").textContent) && !/Clearing/.test(document.getElementById("statusText").textContent)', 5000);
-    const calls = workerCalls.slice(from).filter((c) => c.method !== 'OPTIONS');
-    const status = await evaluate('document.getElementById("statusText").textContent');
-    st = await evaluate(stateExpr);
-    const health = calls.find((c) => /\/health$/.test(c.url));
-    const wipe = calls.find((c) => c.method === 'POST' && (expect === 'full' ? /\/reset$/.test(c.url) : /\/queue$/.test(c.url)));
-    let wb = null;
-    try { wb = JSON.parse(wipe && wipe.body || 'null'); } catch (err) { wb = null; }
-    const key = wipe ? Object.keys(wipe.headers).find((k) => k.toLowerCase() === 'x-aiu-host-key') : null;
-    const bodyOk = expect === 'full' ? !!(wb && wb.confirm === 'reset-all') : !!(wb && wb.data && wb.data.tracks.length === 0 && wb.data.nowPlaying === null);
-    const serverOk = expect === 'full' ? mockServer.tracks === 0 && mockServer.inbox === 0 && mockServer.withdrawn === 0 : mockServer.tracks === 0 && mockServer.inbox === 2;
-    const textOk = expect === 'full' ? /on the server/.test(status) : /shared queue/.test(status) && /can still arrive/.test(status);
-    check(G, 'e' + (expect === 'full' ? '2' : '1') + ' confirmed Reset with host key, Worker ' + mode + ': local + ' + (expect === 'full' ? 'POST /reset (queue + inbox)' : 'empty POST /queue (queue only; inbox honestly not claimed)'),
-      st.tracks === 0 && !!health && !!wipe && !!key && wipe.headers[key] === 'test-host-key-not-a-secret' && bodyOk && serverOk && textOk,
-      { localTracks: st.tracks, calls: calls.map((c) => c.method + ' ' + new URL(c.url).pathname), server: Object.assign({}, mockServer), status });
-  }
-  mockMode.health = '3.4.1';
+  // (e) Local-only PC deck: 0 KV /queue, /inbox, /inbox/ack, /reset requests
+  const kvCalls = workerCalls.filter((c) => /\/(queue|inbox|inbox\/ack|reset)(\?|$)/.test(c.url));
+  check(G, 'e 0 KV queue/inbox/reset requests from index.html (local-only PC deck)', kvCalls.length === 0, { kvCalls: kvCalls.length });
 
   // (f) + (a)
   const all = contrast.reduce((a, c) => ({ checked: a.checked + c.checked, min: Math.min(a.min, c.min), minAt: c.min < a.min ? c.minAt : a.minAt, failures: a.failures.concat(c.failures) }), { checked: 0, min: 99, minAt: '', failures: [] });
@@ -565,8 +588,8 @@ async function hostDropperScenario(vp) {
   const ui = await evaluate('(() => { const inp = document.getElementById("inputSunoUrl"); const btn = document.getElementById("btnChooseAudio"); const cs = getComputedStyle(btn); return { ph: inp.placeholder, hasDrop: !!document.getElementById("hostDropZone"), multi: document.getElementById("inputHostAudioFiles").multiple, oldLink: !!document.getElementById("linkSubmitPage"), syncChip: document.getElementById("syncChip").textContent, btnBg: cs.backgroundColor, btnColor: cs.color, btnH: btn.getBoundingClientRect().height }; })()');
   const rgb = (c) => (c.match(/\d+/g) || []).slice(0, 3).map(Number);
   const btnRatio = ratio(rgb(ui.btnColor), rgb(ui.btnBg));
-  check(G, 'h0 Suno card updated for Suno/YouTube + multi-file audio dropper; old submit-page note removed; Read-only active; AA contrast',
-    /YouTube/.test(ui.ph) && ui.hasDrop && ui.multi && !ui.oldLink && /Read-only/i.test(ui.syncChip) && ui.btnH >= 40 && btnRatio >= 4.5,
+  check(G, 'h0 Suno card updated for Discord/Suno/YouTube + multi-file audio dropper; Local PC active (no Read-only); AA contrast',
+    /YouTube/.test(ui.ph) && ui.hasDrop && ui.multi && !ui.oldLink && /Local PC/i.test(ui.syncChip) && ui.btnH >= 40 && btnRatio >= 4.5,
     { placeholder: ui.ph, syncChip: ui.syncChip, btnHeight: Math.round(ui.btnH) + 'px', btnContrast: btnRatio.toFixed(2) + ':1' });
 
   // (b) Select real .wav, .ogg, .mp3 files in Read-only mode -> added directly to Playlist
@@ -583,8 +606,8 @@ async function hostDropperScenario(vp) {
   await sleep(300);
   const afterFiles = await evaluate('(() => { const s = window.__aiuDeck.getState(); const q = s.tracks.filter((t) => t.status === "queued" && t.trackType === "file"); return { tab: s.activeTab, count: q.length, titles: q.map((t) => t.title), mimes: q.map((t) => t.fileMime), live: window.__aiuDeck.liveObjectUrls(), status: document.getElementById("hostDropStatus").textContent }; })()');
   contrast.push(await evaluate('window.__probe.contrast()'));
-  check(G, 'b1 selecting .wav/.ogg/.mp3 in Read-only mode adds all 3 directly to Playlist',
-    afterFiles.tab === 'queued' && afterFiles.count === 3 && afterFiles.titles.join(',') === 'tone,tone,tone' && afterFiles.live === 3, afterFiles);
+  check(G, 'b1 selecting .wav/.ogg/.mp3 adds all 3 directly to always-visible Active Playlist',
+    afterFiles.count === 3 && afterFiles.titles.join(',') === 'tone,tone,tone' && afterFiles.live === 3, afterFiles);
 
   // Also check empty-MIME + MIME-variant acceptance and invalid extension/MIME rejection (e)
   const valCases = await evaluate('(() => { const v = window.__aiuDeck.validateHostAudioFile; return { wav: v({ name: "a.wav", type: "audio/wav", size: 64 }).ok, xwav: v({ name: "b.wav", type: "audio/x-wav", size: 64 }).ok, ogg: v({ name: "c.ogg", type: "audio/ogg", size: 64 }).ok, mp3: v({ name: "d.mp3", type: "audio/mpeg", size: 64 }).ok, emptyMimeWav: v({ name: "e.wav", type: "", size: 64 }).ok, emptyMimeMp3: v({ name: "f.mp3", type: "", size: 64 }).ok, badTxt: !v({ name: "notes.txt", type: "text/plain", size: 64 }).ok, badFlac: !v({ name: "song.flac", type: "audio/flac", size: 64 }).ok, badMime: !v({ name: "fake.mp3", type: "video/mp4", size: 64 }).ok, emptySize: !v({ name: "zero.wav", type: "audio/wav", size: 0 }).ok }; })()');
@@ -607,16 +630,10 @@ async function hostDropperScenario(vp) {
   await addLink('https://www.youtube.com/shorts/aqz-KE-bpKQ');
   await addLink('https://music.youtube.com/watch?v=kJQP7kiw5Fk');
   await addLink('https://suno.com/song/22222222-3333-4444-8555-666666666666', '@SunoTest');
-  const afterLinks = await evaluate('(() => { const s = window.__aiuDeck.getState(); return { yt: s.tracks.filter((t) => t.trackType === "youtube" && t.status === "queued").map((t) => t.youtubeId + ":" + t.artist), suno: s.tracks.filter((t) => t.trackType === "suno" && t.status === "incoming").map((t) => t.songUuid) }; })()');
-  check(G, 'c all 4 YouTube URL variants add YouTube tracks to Playlist (even in Read-only) without breaking Suno URLs',
+  const afterLinks = await evaluate('(() => { const s = window.__aiuDeck.getState(); return { yt: s.tracks.filter((t) => t.trackType === "youtube" && t.status === "queued").map((t) => t.youtubeId + ":" + t.artist), suno: s.tracks.filter((t) => t.trackType === "suno" && t.status === "queued").map((t) => t.songUuid) }; })()');
+  check(G, 'c all 4 YouTube URL variants + Suno URL add directly to Active Playlist in one step',
     afterLinks.yt.length === 4 && afterLinks.yt[0] === 'dQw4w9WgXcQ:Rick' && afterLinks.yt.some((x) => /^9bZkp7q19f0:/.test(x)) && afterLinks.yt.some((x) => /^aqz-KE-bpKQ:/.test(x)) && afterLinks.yt.some((x) => /^kJQP7kiw5Fk:/.test(x)) && afterLinks.suno.length === 1,
     afterLinks);
-
-  // Move the Suno track to Playlist so we can test mutual exclusion across all 3 sources
-  await evaluate('(() => { const btn = document.querySelector("#queueListContainer [data-action=add-queue]"); if (btn) btn.click(); return true; })()');
-  await sleep(150);
-  await click('#tabPlaylist');
-  await sleep(150);
 
   // (b2 + d) Play local audio file -> loads into <audio> with loop === false, Suno & YouTube stopped/hidden
   const playByType = async (type) => {
@@ -699,6 +716,81 @@ async function hostDropperScenario(vp) {
   check(G, 'f4 WCAG AA text contrast on host dropper + status/error states', all.failures.length === 0, { textNodesChecked: all.checked, minRatio: all.min, minAt: all.minAt, failures: all.failures.slice(0, 6) });
   const mine = errors.slice(errBefore);
   check(G, 'a 0 console errors / 0 page errors', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
+}
+
+
+// ---------- v5.0 Afterparty Host Deck scenario: Discord paste, 1:1 cover art, runtimes, null-safe swap ----------
+async function v5AfterpartyScenario(vp) {
+  const G = 'v5-afterparty/' + vp;
+  phase = G;
+  await viewport(vp);
+  await navigate(BASE + '__seed');
+  await evaluate('(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem("aiu_worker_url", "https://aiu-dj-worker.musicman12091.workers.dev"); localStorage.setItem("aiu_a57_dj_deck_v2", JSON.stringify({ activeTab: "incoming", nowPlaying: null, preCue: null, tracks: [{ id: "old_inc", songUuid: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", title: "Stale Pending", artist: "@Old", status: "incoming", durationSeconds: NaN }, { id: "old_blob", songUuid: "file-old_blob", trackType: "file", title: "Expired Blob", artist: "Local Audio", status: "queued" }] })); return true; })()');
+  const errBefore = errors.length;
+  const wcBefore = workerCalls.length;
+  await navigate(BASE + 'index.html');
+  await sleep(600);
+  await installProbes();
+
+  const cleanUi = await evaluate('(() => { const html = document.body.innerHTML; return { hasPendingTab: !!document.getElementById("tabPending") || !!document.querySelector("[data-tab=incoming]"), hasCopyGuest: /Copy guest link/i.test(html) || !!document.getElementById("btnCopyGuestLink"), hasSubmitLink: /submit\\.html/i.test(html), hasReadOnly: /Read-only/i.test(document.getElementById("syncChip").textContent), syncChip: document.getElementById("syncChip").textContent.trim(), playlistVisible: window.__probe.visible(document.getElementById("queueListContainer")), migratedTracks: window.__aiuDeck.getState().tracks.length }; })()');
+  check(G, 'b 0 Pending UI, 0 Copy guest link / submit.html, 0 Read-only lockouts, Active Playlist always visible, v4.x stale incoming & expired blob dropped',
+    !cleanUi.hasPendingTab && !cleanUi.hasCopyGuest && !cleanUi.hasSubmitLink && !cleanUi.hasReadOnly && cleanUi.playlistVisible && cleanUi.migratedTracks === 0,
+    cleanUi);
+
+  const discordChat = [
+    '[10:42 PM] @DJ_Mlord: yo check these bangers!! https://suno.com/song/33333333-4444-4555-8666-777777777777',
+    '[10:42 PM] @Guest2: oops pasted twice https://suno.com/song/33333333-4444-4555-8666-777777777777 and also https://youtu.be/dQw4w9WgXcQ!',
+    '[10:43 PM] @Guest3: slow link https://suno.com/s/hangTimeout99 (test timeout)'
+  ].join('\n');
+  await evaluate('document.getElementById("inputSunoUrl").value = ' + JSON.stringify(discordChat) + '; true');
+  await click('#btnFetchAndSubmit');
+  await until('window.__aiuDeck.getState().tracks.some((t) => t.status === "failed")', 10500);
+
+  const { root } = await S('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await S('DOM.querySelector', { nodeId: root.nodeId, selector: '#inputHostAudioFiles' });
+  await S('DOM.setFileInputFiles', { nodeId, files: [resolve(repo, 'scratch/fixtures/tone.mp3')] });
+  await sleep(600);
+
+  await evaluate('document.getElementById("inputSunoUrl").value = "https://suno.com/song/33333333-4444-4555-8666-777777777777"; true');
+  await click('#btnFetchAndSubmit');
+  await sleep(250);
+  const dupStatus = await evaluate('document.getElementById("statusText").textContent');
+
+  const afterPaste = await evaluate('(() => { const s = window.__aiuDeck.getState(); const covers = [...document.querySelectorAll(".cover-art")].map((el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); const img = el.querySelector("img"); return { w: Math.round(r.width), h: Math.round(r.height), shrink: cs.flexShrink, src: img ? img.getAttribute("src") : null, fit: img ? getComputedStyle(img).objectFit : "fallback" }; }); const runtimes = [document.getElementById("npRuntime").textContent.trim(), document.getElementById("preCueRuntime").textContent.trim(), ...[...document.querySelectorAll(".track-runtime")].map((e) => e.textContent.trim())]; return { queuedCount: s.tracks.filter((t) => t.status === "queued").length, failedCount: s.tracks.filter((t) => t.status === "failed").length, totalRuntime: document.getElementById("playlistTotalRuntime").textContent.trim(), runtimes, hasNaN: runtimes.some((r) => /NaN/i.test(r)) || /NaN/i.test(document.getElementById("playlistTotalRuntime").textContent), covers, shortCoverBad: covers.some((c) => c.src && /image_short-/i.test(c.src)), hasSunoCover: covers.some((c) => c.src && c.src.includes("cdn2.suno.ai/image_33333333-")), hasYtCover: covers.some((c) => c.src && c.src.includes("i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")), allSquare: covers.length >= 3 && covers.every((c) => c.w > 0 && c.w === c.h && c.shrink === "0") }; })()');
+  check(G, 'c noisy Discord paste (deduped) + .mp3 drop adds directly to Active Playlist; 1:1 cover art (no shortId image), M:SS & M:SS+ runtimes (0 NaN), /resolve timeout survived, duplicate warned',
+    afterPaste.queuedCount === 3 && afterPaste.failedCount === 1 && !afterPaste.hasNaN && /\d+:\d{2}\+/.test(afterPaste.totalRuntime) &&
+    afterPaste.allSquare && !afterPaste.shortCoverBad && afterPaste.hasSunoCover && afterPaste.hasYtCover && /Already/i.test(dupStatus),
+    Object.assign({}, afterPaste, { dupStatus }));
+
+  await evaluate('document.getElementById("inputSunoUrl").value = "https://suno.com/song/44444444-5555-4666-8777-888888888888"; true');
+  await click('#btnFetchAndSubmit');
+  await sleep(300);
+  await S('DOM.setFileInputFiles', { nodeId, files: [resolve(repo, 'scratch/fixtures/tone.mp3')] });
+  await sleep(300);
+  // Start playing the first local .mp3 right before d1/d2/d3 so it is actively playing (paused === false) during all 3 swaps
+  await evaluate('(() => { const s = window.__aiuDeck.getState(); const mp3 = s.tracks.find((t) => t.status === "queued" && t.trackType === "file"); const btn = mp3 && [...document.querySelectorAll("#queueListContainer [data-action=play-now]")].find((b) => b.dataset.id === mp3.id); if (btn) btn.click(); window.__audioRefBefore = document.getElementById("nativeAudioPlayer"); return true; })()');
+  await until('!document.getElementById("nativeAudioPlayer").paused', 1500);
+
+  const d1 = await evaluate('(() => { const s = window.__aiuDeck.getState(); s.preCue = null; const yt = s.tracks.find((t) => t.status === "queued" && t.trackType === "youtube"); const ok = window.__aiuDeck.swapToUpNext(yt.id); const rem = window.AiuSlots.remainingPlaylist(s); const a = document.getElementById("nativeAudioPlayer"); return { ok, preCueId: s.preCue && s.preCue.id, preCueSource: s.preCue && s.preCue.source, hasNullInTracks: s.tracks.some((t) => !t) || rem.some((t) => !t), ytStillInPlaylist: rem.some((t) => t.id === yt.id), preCueFrameSrc: document.getElementById("sunoPreCueFrame").getAttribute("src"), sameAudioNode: a === window.__audioRefBefore, audioPaused: a.paused }; })()');
+  check(G, 'd1 Swap to Up Next when preCue is null promotes YouTube without inserting null, keeps Suno Pre-cue iframe blank, preserves active audio DOM + playing state',
+    d1.ok && d1.preCueSource === 'youtube' && !d1.hasNullInTracks && !d1.ytStillInPlaylist && d1.preCueFrameSrc === 'about:blank' && d1.sameAudioNode && !d1.audioPaused,
+    d1);
+
+  const d2 = await evaluate('(() => { const s = window.__aiuDeck.getState(); const oldCueId = s.preCue && s.preCue.id; const mp3 = window.AiuSlots.remainingPlaylist(s).find((t) => t.trackType === "file"); const btn = [...document.querySelectorAll("#queueListContainer [data-action=swap-up-next]")].find((b) => b.dataset.id === mp3.id); if (btn) btn.click(); const rem = window.AiuSlots.remainingPlaylist(s); const a = document.getElementById("nativeAudioPlayer"); return { newCueId: s.preCue && s.preCue.id, newCueSource: s.preCue && s.preCue.source, displacedAtZero: rem.length > 0 && rem[0].id === oldCueId, preCueFrameSrc: document.getElementById("sunoPreCueFrame").getAttribute("src"), sameAudioNode: a === window.__audioRefBefore, audioPaused: a.paused }; })()');
+  check(G, 'd2 1-click Swap local .mp3 into populated Up Next moves displaced YouTube to playlist[0], keeps Suno Pre-cue iframe blank, zero playback interruption',
+    d2.newCueSource === 'file' && d2.displacedAtZero && d2.preCueFrameSrc === 'about:blank' && d2.sameAudioNode && !d2.audioPaused,
+    d2);
+
+  const d3 = await evaluate('(() => { const s = window.__aiuDeck.getState(); const oldCueId = s.preCue && s.preCue.id; const suno = window.AiuSlots.remainingPlaylist(s).find((t) => t.trackType === "suno"); const btn = [...document.querySelectorAll("#queueListContainer [data-action=swap-up-next]")].find((b) => b.dataset.id === suno.id); if (btn) btn.click(); const rem = window.AiuSlots.remainingPlaylist(s); const a = document.getElementById("nativeAudioPlayer"); return { newCueSource: s.preCue && s.preCue.source, displacedAtZero: rem.length > 0 && rem[0].id === oldCueId, preCueFrameSrc: document.getElementById("sunoPreCueFrame").getAttribute("src"), sameAudioNode: a === window.__audioRefBefore, audioPaused: a.paused }; })()');
+  check(G, 'd3 1-click Swap Suno UUID into Up Next loads Suno Pre-cue iframe with embed URL, displaces previous cue to #1, zero playback interruption',
+    d3.newCueSource === 'suno' && d3.displacedAtZero && /^https:\/\/suno\.com\/embed\/[0-9a-f-]+$/.test(d3.preCueFrameSrc) && d3.sameAudioNode && !d3.audioPaused,
+    d3);
+
+  const kvV5 = workerCalls.slice(wcBefore).filter((c) => /\/(queue|inbox|inbox\/ack|reset)(\?|$)/.test(c.url));
+  const mine = errors.slice(errBefore);
+  check(G, 'a 0 console/page errors and 0 KV queue/inbox/reset calls in v5AfterpartyScenario',
+    mine.length === 0 && kvV5.length === 0,
+    { errors: mine.slice(0, 5), kvCalls: kvV5.length });
 }
 
 // ---------- submit.html scenario ----------
@@ -901,6 +993,7 @@ function paletteMatrix() {
   rows.push(['#FFFFFF on blue hover #1D4ED8', ratio(hex('#FFFFFF'), hex('#1D4ED8')), 4.5]);
   rows.push(['#14060A on gold #F5C451', ratio(hex('#14060A'), hex('#F5C451')), 4.5]);
   rows.push(['#14060A on gold #EAB308', ratio(hex('#14060A'), hex('#EAB308')), 4.5]);
+  rows.push(['gold #F5C451 on surface-1 #240A12 (runtime pill)', ratio(hex('#F5C451'), hex('#240A12')), 4.5]);
   for (const [label, r, need] of rows) check('palette', label + ' = ' + r.toFixed(2) + ':1 (need ' + need + ')', r >= need);
 }
 
@@ -915,6 +1008,7 @@ try {
   for (const vp of ['desktop', 'mobile']) {
     await deckScenario(vp);
     await hostDropperScenario(vp);
+    await v5AfterpartyScenario(vp);
     await submitScenario(vp);
   }
 } catch (err) {

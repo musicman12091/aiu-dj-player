@@ -2,8 +2,8 @@
    Same-origin static files only, all paths relative to this file (./), so the
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
-// v4 (deck v4.3): host audio file dropper + YouTube playback. The new name makes activate purge v3.
-const CACHE = 'aiu-deck-shell-v4';
+// v5 (deck v5.0): local PC Afterparty Host Deck, zero-CLS cover art, runtimes, null-safe Up Next swap.
+const CACHE = 'aiu-deck-shell-v5';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 
