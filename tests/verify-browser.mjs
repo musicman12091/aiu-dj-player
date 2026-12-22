@@ -460,9 +460,10 @@ async function deckScenario(vp) {
   check(G, 'd3 Auto-Next defaults OFF (Pause on End) and toggle is visible',
     (await evaluate('window.__aiuDeck.autoNext() === false && document.getElementById("btnAutoToggle").getAttribute("aria-pressed") === "false" && window.__probe.visible(document.getElementById("btnAutoToggle")) && localStorage.getItem("aiu_auto_next_v2") === null')));
 
-  // (b) visible tags + (f) contrast on every tab
-  const hits = await evaluate('window.__probe.tagScan()');
-  check(G, 'b no visible aiu/aui/"AI: Underground"', hits.length === 0, hits.length ? hits : 'title="' + (await evaluate('document.title')) + '"');
+  // (b) v5.1 broadcast header + (f) contrast on every tab
+  const hdrCheck = await evaluate('(() => { const h1 = document.querySelector("header h1"); const sub = document.querySelector("header .deck-brand-sub"); const onAir = document.getElementById("onAirPill"); const ov = document.getElementById("btnStageOverlay"); return { h1: h1 && h1.textContent.trim(), sub: sub && sub.textContent.trim(), onAir: onAir && onAir.textContent.trim(), hasOverlayBtn: !!ov }; })()');
+  check(G, 'b v5.1 header shows AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR + STAGE OVERLAY',
+    hdrCheck.h1 === 'AI: UNDERGROUND' && hdrCheck.sub === 'AFTERPARTY HOST DECK' && /ON AIR/i.test(hdrCheck.onAir || '') && hdrCheck.hasOverlayBtn, hdrCheck);
   const contrast = [];
   contrast.push(await evaluate('window.__probe.contrast()'));
   await evaluate('window.scrollTo(0, 0)');
@@ -976,6 +977,182 @@ async function submitScenario(vp) {
   check(G, 'a 0 console errors / 0 page errors', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0 (expected test-made lines: ' + probeOnly.length + ' = revoked-blob probes + 3 mocked-failure network logs)');
 }
 
+
+// ---------- v5.1 Forged Obsidian & Kintsugi Gold + Chat-Share + Setlist/Suno Bridge + Stage Overlay ----------
+async function v51KintsugiScenario(vp) {
+  const G = 'v51-kintsugi/' + vp;
+  phase = G;
+  if (vp === 'mobile') {
+    await S('Emulation.setDeviceMetricsOverride', { width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true });
+  } else {
+    await S('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+  }
+  const errBefore = errors.length;
+  await navigate(BASE + 'index.html');
+  await evaluate('localStorage.clear(); true');
+  await navigate(BASE + 'index.html');
+  await sleep(600);
+  await installProbes();
+
+  // (1) Verify CSS texture loads (HTTP 200, relative ./assets/obsidian-bg.webp), zero backdrop-filter, pointer-events:none on decorative SVGs
+  const visualAudit = await evaluate(`(async () => {
+    const bodyStyle = getComputedStyle(document.body);
+    const hdrStyle = getComputedStyle(document.querySelector('header'));
+    const bgImg = bodyStyle.backgroundImage || '';
+    const texRes = await fetch('./assets/obsidian-bg.webp');
+    const svgs = [...document.querySelectorAll('svg.kintsugi-corner')];
+    const svgBad = svgs.filter((s) => getComputedStyle(s).pointerEvents !== 'none' || s.getAttribute('aria-hidden') !== 'true');
+    const copyIdleDisabled = document.getElementById('btnCopyChatLink').disabled;
+    const swText = await (await fetch('./sw.js')).text();
+    const badSub = (s) => s.includes('"/assets/') || s.includes("'/assets/") || s.includes('(/assets/'); const hasLeadingAssets = badSub(swText) || badSub(document.documentElement.innerHTML);
+    return {
+      bgHasObsidian: bgImg.includes('obsidian-bg.webp'),
+      texStatus: texRes.status,
+      texType: texRes.headers.get('content-type') || '',
+      hdrBackdrop: hdrStyle.backdropFilter || hdrStyle.webkitBackdropFilter || 'none',
+      svgCount: svgs.length,
+      svgBadCount: svgBad.length,
+      copyIdleDisabled,
+      swHasV6: swText.includes('aiu-deck-shell-v6'),
+      swHasTex: swText.includes('./assets/obsidian-bg.webp'),
+      hasLeadingAssets
+    };
+  })()`);
+  check(G, 'v1 obsidian texture 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v6, 0 leading /assets/',
+    visualAudit.bgHasObsidian && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
+    visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
+    visualAudit.swHasV6 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+
+  // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
+  await evaluate('document.getElementById("historyDrawer").open = true; true');
+  await click('#tabPlayed');
+  await sleep(150);
+  await click('#btnSendSunoPlaylist');
+  await sleep(150);
+  const emptyGuardToast = await evaluate('document.getElementById("deckToast").textContent.trim()');
+  check(G, 'v2 SEND TO SUNO PLAYLIST empty guard shows exact toast',
+    emptyGuardToast === 'No played Suno tracks to export yet', { toast: emptyGuardToast });
+  await evaluate('document.getElementById("historyDrawer").open = false; true');
+
+  // (3) Seed Suno track + Local .mp3 track so we can test COPY CHAT LINK, PLAYED export/Suno bridge, and STAGE OVERLAY with live <audio>
+  const sunoUuid = '33333333-4444-4555-8666-777777777777';
+  await evaluate(`(() => {
+    const inp = document.getElementById('inputSunoUrl');
+    inp.value = 'https://suno.com/song/${sunoUuid}';
+    document.getElementById('addLinkForm').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  await sleep(700);
+  const docNode = await S('DOM.getDocument', { depth: 1 });
+  const fileInput = await S('DOM.querySelector', { nodeId: docNode.root.nodeId, selector: '#inputHostAudioFiles' });
+  await S('DOM.setFileInputFiles', { nodeId: fileInput.nodeId, files: [resolve(repo, 'scratch/fixtures/tone.mp3')] });
+  await sleep(600);
+
+  // Play first track (Suno)
+  await click('#btnAdvanceNext');
+  await sleep(400);
+
+  // Test COPY CHAT LINK on Suno track: enabled, sets data-last-copied, flashes COPIED ✓ in 24k gold
+  await click('#btnCopyChatLink');
+  await sleep(120);
+  const copySuno = await evaluate(`(() => {
+    const b = document.getElementById('btnCopyChatLink');
+    return {
+      disabled: b.disabled,
+      text: b.textContent.trim(),
+      isCopied: b.classList.contains('is-copied'),
+      lastCopied: b.dataset.lastCopied || ''
+    };
+  })()`);
+  check(G, 'v3 COPY CHAT LINK enabled on Suno track, sets data-last-copied, flashes COPIED ✓',
+    !copySuno.disabled && copySuno.text === 'COPIED ✓' && copySuno.isCopied &&
+    copySuno.lastCopied.startsWith('Now Playing: ') && copySuno.lastCopied.includes('https://suno.com/song/' + sunoUuid), copySuno);
+
+  // Capture AFTER main deck screenshot (with Now Playing + Up Next + Obsidian/Kintsugi styling)
+  mkdirSync(resolve(repo, 'scratch/after-v51'), { recursive: true });
+  await evaluate('window.scrollTo(0, 0)');
+  await sleep(150);
+  const mainShot = await S('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(resolve(repo, 'scratch/after-v51/after-' + vp + '.png'), Buffer.from(mainShot.data, 'base64'));
+
+  // Advance to local .mp3 (moves Suno track into Played!)
+  await click('#btnAdvanceNext');
+  await sleep(500);
+
+  // Test COPY CHAT LINK on local .mp3 omits blob: URL
+  await click('#btnCopyChatLink');
+  await sleep(120);
+  const copyLocal = await evaluate('document.getElementById("btnCopyChatLink").dataset.lastCopied || ""');
+  check(G, 'v4 COPY CHAT LINK on local audio omits blob:/file: URL',
+    copyLocal.startsWith('Now Playing: ') && !copyLocal.includes('blob:') && !copyLocal.includes(' | '), { lastCopied: copyLocal });
+
+  // Wait out the 1.5s Suno button cooldown from v2, then test Played Drawer: EXPORT SETLIST + SEND TO SUNO PLAYLIST sync fallback
+  await sleep(1600);
+  await evaluate('document.getElementById("historyDrawer").open = true; true');
+  await click('#tabPlayed');
+  await sleep(150);
+  const drawerContrast = await evaluate('window.__probe.contrast()');
+  await click('#btnExportSetlist');
+  await sleep(150);
+  const exportRes = await evaluate(`(() => {
+    const b = document.getElementById('btnExportSetlist');
+    return { text: b.textContent.trim(), isCopied: b.classList.contains('is-copied'), lastCopied: b.dataset.lastCopied || '' };
+  })()`);
+  check(G, 'v5 EXPORT SETLIST copies Discord setlist + flashes COPIED ✓',
+    exportRes.text === 'COPIED ✓' && exportRes.isCopied && exportRes.lastCopied.includes(sunoUuid), exportRes);
+
+  await click('#btnSendSunoPlaylist');
+  await sleep(150);
+  const fallbackToast = await evaluate('document.getElementById("deckToast").textContent.trim()');
+  check(G, 'v6 SEND TO SUNO PLAYLIST without extension shows sync fallback toast',
+    fallbackToast === 'Local Suno Bridge extension not detected — setlist copied to clipboard', { toast: fallbackToast });
+  await evaluate('document.getElementById("historyDrawer").open = false; true');
+
+  // (4) Test STAGE OVERLAY + HIDE RAIL + 0 mobile overflow + scoped Esc + live <audio> DOM identity preserved
+  await evaluate('window.__v51AudioRef = document.getElementById("nativeAudioPlayer"); window.__v51SunoRef = document.getElementById("sunoEmbedFrame"); true');
+  await click('#btnStageOverlay');
+  await sleep(250);
+  const overlayShot = await S('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(resolve(repo, 'scratch/after-v51/after-' + vp + '-overlay.png'), Buffer.from(overlayShot.data, 'base64'));
+  const overlayContrast = await evaluate('window.__probe.contrast()');
+
+  const overlayState = await evaluate(`(() => {
+    const on = document.body.classList.contains('stage-overlay');
+    const railHidden = document.body.classList.contains('overlay-rail-hidden');
+    const overflow = document.documentElement.scrollWidth - window.innerWidth;
+    const sameAudio = document.getElementById('nativeAudioPlayer') === window.__v51AudioRef;
+    const sameSuno = document.getElementById('sunoEmbedFrame') === window.__v51SunoRef;
+    return { on, railHidden, overflow, sameAudio, sameSuno };
+  })()`);
+  const mobileRailOk = vp === 'mobile' ? overlayState.railHidden === true : overlayState.railHidden === false;
+  check(G, 'v7 STAGE OVERLAY active, mobile defaults HIDE RAIL with 0 horizontal overflow, live playback DOM identity preserved',
+    overlayState.on && mobileRailOk && overlayState.overflow <= 0 && overlayState.sameAudio && overlayState.sameSuno, overlayState);
+
+  // Scoped Esc: while historyDrawer is open, Esc must NOT exit Stage Overlay
+  await evaluate('document.body.classList.remove("overlay-rail-hidden"); document.getElementById("historyDrawer").open = true; true');
+  await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(100);
+  const stillOverlayWithDrawer = await evaluate('document.body.classList.contains("stage-overlay")');
+  await evaluate('document.getElementById("historyDrawer").open = false; if (document.activeElement) document.activeElement.blur(); true');
+  await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(150);
+  const exitedOnCleanEsc = await evaluate('!document.body.classList.contains("stage-overlay") && document.getElementById("nativeAudioPlayer") === window.__v51AudioRef');
+  check(G, 'v8 scoped Esc ignores open drawer and exits Stage Overlay cleanly when outside inputs/drawers, preserving <audio> DOM',
+    stillOverlayWithDrawer && exitedOnCleanEsc, { stillOverlayWithDrawer, exitedOnCleanEsc });
+
+  // Contrast audit across main, drawer, and overlay states
+  const mainContrast = await evaluate('window.__probe.contrast()');
+  const allC = [mainContrast, drawerContrast, overlayContrast].reduce(
+    (a, c) => ({ checked: a.checked + c.checked, min: Math.min(a.min, c.min), minAt: c.min < a.min ? c.minAt : a.minAt, failures: a.failures.concat(c.failures) }),
+    { checked: 0, min: 99, minAt: '', failures: [] }
+  );
+  check(G, 'v9 WCAG AA >= 4.5:1 across kintsugi main, Played drawer, and Stage Overlay',
+    allC.failures.length === 0, { textNodesChecked: allC.checked, minRatio: allC.min, minAt: allC.minAt, failures: allC.failures.slice(0, 6) });
+
+  const mine = errors.slice(errBefore);
+  check(G, 'a 0 console errors / 0 page errors / 0 404s in v51KintsugiScenario', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
+}
+
 // ---------- palette matrix ----------
 function paletteMatrix() {
   const surfaces = { '#14060A': 'surface-0', '#240A12': 'surface-1', '#330E1A': 'surface-2' };
@@ -994,6 +1171,10 @@ function paletteMatrix() {
   rows.push(['#14060A on gold #F5C451', ratio(hex('#14060A'), hex('#F5C451')), 4.5]);
   rows.push(['#14060A on gold #EAB308', ratio(hex('#14060A'), hex('#EAB308')), 4.5]);
   rows.push(['gold #F5C451 on surface-1 #240A12 (runtime pill)', ratio(hex('#F5C451'), hex('#240A12')), 4.5]);
+  rows.push(['v5.1 #FFFFFF on blood crimson core #9E0B1A', ratio(hex('#FFFFFF'), hex('#9E0B1A')), 6.1]);
+  rows.push(['v5.1 #FFFFFF on blood crimson top #B80D1E', ratio(hex('#FFFFFF'), hex('#B80D1E')), 6.1]);
+  rows.push(['v5.1 #040405 on 24k gold #D4AF37', ratio(hex('#040405'), hex('#D4AF37')), 4.5]);
+  rows.push(['v5.1 24k gold #F3D078 on obsidian #040405', ratio(hex('#F3D078'), hex('#040405')), 4.5]);
   for (const [label, r, need] of rows) check('palette', label + ' = ' + r.toFixed(2) + ':1 (need ' + need + ')', r >= need);
 }
 
@@ -1009,6 +1190,7 @@ try {
     await deckScenario(vp);
     await hostDropperScenario(vp);
     await v5AfterpartyScenario(vp);
+    await v51KintsugiScenario(vp);
     await submitScenario(vp);
   }
 } catch (err) {

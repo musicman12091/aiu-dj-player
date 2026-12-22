@@ -115,24 +115,36 @@ test('service worker caches the app shell and leaves the Worker and Suno alone',
   }
 });
 
-test('v4.1+: no visible AIU / AUI / "AI: Underground" text in titles, metas, badges or the manifest', () => {
+test('v5.1: guest page stays locked down (no AIU/Underground); host deck carries AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR + Stage Overlay', () => {
   const visibleBits = (html) => {
     const page = outsideCompiledCss(html).replace(/<script[\s\S]*?<\/script>/g, '');
     const text = page.replace(/<[^>]+>/g, ' ');
     const attrs = [...page.matchAll(/\s(?:content|title|aria-label|placeholder|alt|value)="([^"]*)"/g)].map((m) => m[1]);
     return text + ' ' + attrs.join(' ');
   };
-  for (const html of [indexHtml, submitHtml]) {
-    assert.doesNotMatch(visibleBits(html), /aiu|aui|ai:\s*underground/i);
-  }
+  // Guest submit.html stays locked down with zero AIU/Underground branding
+  assert.doesNotMatch(visibleBits(submitHtml), /aiu|aui|ai:\s*underground/i);
   assert.doesNotMatch(manifest.name + ' ' + manifest.short_name + ' ' + manifest.shortcuts.map((s) => s.name + ' ' + s.short_name).join(' '), /aiu|aui|underground/i);
+  // Host deck v5.1 broadcast header + new features
+  const deckPage = outsideCompiledCss(indexHtml);
+  assert.match(deckPage, /AI: UNDERGROUND/);
+  assert.match(deckPage, /AFTERPARTY HOST DECK/);
+  assert.match(deckPage, /id="onAirPill"/);
+  assert.match(deckPage, /id="btnStageOverlay"/);
+  assert.match(deckPage, /id="btnCopyChatLink"/);
+  assert.match(deckPage, /id="btnExportSetlist"/);
+  assert.match(deckPage, /id="btnSendSunoPlaylist"/);
+  assert.match(deckPage, /url\("\.\/assets\/obsidian-bg\.webp"\)/);
+  assert.doesNotMatch(deckPage, /["'(]\/assets\//);
+  assert.doesNotMatch(sw, /["'(]\/assets\//);
+  assert.doesNotMatch(deckPage, /backdrop-blur/);
   // Routing and storage identifiers are intentionally unchanged.
   assert.equal(manifest.start_url, './index.html');
   assert.equal(manifest.scope, './');
   assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
 });
 
-test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v5', () => {
+test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v6 + obsidian texture', () => {
   for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
   const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
   for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
@@ -144,7 +156,8 @@ test('v4.1+: shared theme, reset modal, Auto-Next default OFF, sw cache v5', () 
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v5';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v6';/);
+  assert.match(sw, /\.\/assets\/obsidian-bg\.webp/);
 });
 
 test('v4.2: guest page has no way back to the deck and no developer wording', () => {

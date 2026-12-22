@@ -155,19 +155,447 @@
     }
   </style>
   <link rel="stylesheet" href="./theme.css" />
+  <style id="kintsugi-v51">
+    /* v5.1 Forged Obsidian + 24k Kintsugi Gold + Glowing Blood Red (Zero-GPU, WCAG AA >= 4.5:1) */
+    :root {
+      --obsidian-0: #040405;
+      --obsidian-1: #0A090D;
+      --obsidian-2: #121017;
+      --obsidian-3: #1B1722;
+      --gold-light: #F3D078;
+      --gold-mid: #D4AF37;
+      --gold-dark: #8A6518;
+      --blood-core: #9E0B1A;
+      --blood-top: #B80D1E;
+      --blood-glow: #FF1A2E;
+      --ink: #F8F1E5;
+      --ink-muted: #D4C8BE;
+    }
+    html, body.deck-obsidian {
+      background-color: #040405 !important;
+      color: var(--ink) !important;
+      overflow-x: hidden;
+    }
+    body.deck-obsidian {
+      background-image:
+        linear-gradient(180deg, rgba(4, 4, 5, 0.72) 0%, rgba(4, 4, 5, 0.62) 48%, rgba(4, 4, 5, 0.82) 100%),
+        url("./assets/obsidian-bg.webp");
+      background-size: cover;
+      background-position: center center;
+      background-attachment: fixed;
+    }
+    @media (max-width: 767px) {
+      body.deck-obsidian { background-attachment: scroll; }
+    }
+    /* Zero-GPU lock: explicitly ban backdrop-filter on the host deck */
+    body.deck-obsidian header,
+    body.deck-obsidian .deck-header,
+    body.deck-obsidian * {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    body.deck-obsidian .deck-header {
+      background-color: #070609 !important;
+      background-image: linear-gradient(180deg, rgba(16, 13, 20, 0.98) 0%, rgba(7, 6, 9, 0.98) 100%) !important;
+      border-bottom: 1.5px solid var(--gold-dark) !important;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.85), inset 0 -1px 0 rgba(212, 175, 55, 0.25);
+    }
+    .deck-brand-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 0.55rem;
+      background-color: #0D0B10 !important;
+      background-image: linear-gradient(160deg, #1E1822 0%, #09080B 100%) !important;
+      border: 1.5px solid var(--gold-mid) !important;
+      color: var(--gold-light) !important;
+      font-size: 11px;
+      font-weight: 900;
+      letter-spacing: 0.04em;
+      box-shadow: inset 0 1px 0 rgba(243, 208, 120, 0.35), 0 0 10px rgba(212, 175, 55, 0.18);
+      flex-shrink: 0;
+    }
+    .deck-brand-title {
+      font-size: 0.92rem;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      color: #FFFFFF !important;
+      line-height: 1.1;
+      text-transform: uppercase;
+    }
+    .deck-brand-sub {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--gold-light) !important;
+      line-height: 1.15;
+      text-transform: uppercase;
+    }
+    .hw-on-air {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 9999px;
+      background-color: #9E0B1A !important;
+      background-image: linear-gradient(180deg, #B80D1E 0%, #9E0B1A 100%) !important;
+      color: #FFFFFF !important;
+      border: 1px solid #FF1A2E !important;
+      box-shadow:
+        0 0 12px rgba(255, 26, 46, 0.58),
+        inset 0 1px 0 rgba(255, 255, 255, 0.26),
+        inset 0 -1px 2px rgba(0, 0, 0, 0.45);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .hw-on-air-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background-color: #FFFFFF;
+      box-shadow: 0 0 6px #FFFFFF;
+    }
+    .kintsugi-panel {
+      position: relative;
+      background-color: #09080C !important;
+      background-image: linear-gradient(165deg, rgba(16, 13, 20, 0.96) 0%, rgba(6, 5, 8, 0.97) 100%) !important;
+      border: 1.5px solid var(--gold-dark) !important;
+      box-shadow:
+        0 14px 32px rgba(0, 0, 0, 0.82),
+        inset 0 1px 0 rgba(243, 208, 120, 0.30),
+        inset 0 -1px 0 rgba(138, 101, 24, 0.32),
+        0 0 0 1px rgba(212, 175, 55, 0.16);
+      overflow: hidden;
+    }
+    .kintsugi-panel-primary {
+      border-color: var(--gold-mid) !important;
+      box-shadow:
+        0 18px 40px rgba(0, 0, 0, 0.88),
+        inset 0 1px 0 rgba(243, 208, 120, 0.44),
+        inset 0 0 18px rgba(158, 11, 26, 0.14),
+        0 0 18px rgba(212, 175, 55, 0.14);
+    }
+    .kintsugi-panel > *:not(.kintsugi-corner):not(.suno-precue-frame) {
+      position: relative;
+      z-index: 3;
+    }
+    .deck-header-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem 0.55rem;
+      min-width: 0;
+    }
+    .deck-brand-group {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .deck-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+    @media (max-width: 639px) {
+      .deck-header-actions {
+        width: 100%;
+        margin-left: 0;
+        justify-content: flex-end;
+      }
+    }
+    .kintsugi-corner {
+      position: absolute;
+      width: 54px;
+      height: 54px;
+      pointer-events: none !important;
+      user-select: none;
+      z-index: 1;
+      opacity: 0.88;
+    }
+    .kintsugi-corner-tl { top: 0; left: 0; }
+    .kintsugi-corner-tr { top: 0; right: 0; transform: scaleX(-1); }
+    .kintsugi-corner-bl { bottom: 0; left: 0; transform: scaleY(-1); }
+    .kintsugi-corner-br { bottom: 0; right: 0; transform: scale(-1, -1); }
+
+    /* Machined backlit hardware buttons (explicit background-color for WCAG audit) */
+    .hw-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      min-height: 44px;
+      padding: 0 0.8rem;
+      border-radius: 0.65rem;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      transition: transform 0.08s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+      opacity: 1 !important;
+    }
+    .hw-btn:active:not(:disabled) { transform: translateY(1px); }
+    .hw-btn-crimson {
+      background-color: #9E0B1A !important;
+      background-image: linear-gradient(180deg, #B80D1E 0%, #9E0B1A 100%) !important;
+      color: #FFFFFF !important;
+      border: 1.5px solid #D4AF37 !important;
+      box-shadow:
+        0 0 14px rgba(255, 26, 46, 0.44),
+        inset 0 1px 0 rgba(255, 255, 255, 0.24),
+        inset 0 -2px 4px rgba(0, 0, 0, 0.5);
+    }
+    .hw-btn-crimson:hover:not(:disabled) {
+      background-color: #8E0A17 !important;
+      background-image: linear-gradient(180deg, #A80C1B 0%, #8E0A17 100%) !important;
+      box-shadow:
+        0 0 18px rgba(255, 26, 46, 0.65),
+        inset 0 1px 0 rgba(255, 255, 255, 0.28),
+        inset 0 -2px 4px rgba(0, 0, 0, 0.55);
+    }
+    .hw-btn-gold {
+      background-color: #D4AF37 !important;
+      background-image: linear-gradient(180deg, #F3D078 0%, #D4AF37 58%, #B58E22 100%) !important;
+      color: #040405 !important;
+      border: 1px solid #F3D078 !important;
+      box-shadow:
+        0 2px 10px rgba(212, 175, 55, 0.24),
+        inset 0 1px 0 rgba(255, 255, 255, 0.45),
+        inset 0 -2px 4px rgba(90, 62, 10, 0.45);
+    }
+    .hw-btn-gold:hover:not(:disabled) {
+      background-color: #E5C158 !important;
+      background-image: linear-gradient(180deg, #FAE09B 0%, #E5C158 60%, #C49D2C 100%) !important;
+    }
+    .hw-btn-obsidian {
+      background-color: #141118 !important;
+      background-image: linear-gradient(180deg, #1E1A24 0%, #100E14 100%) !important;
+      color: #F8F1E5 !important;
+      border: 1px solid #8A6518 !important;
+      box-shadow:
+        inset 0 1px 0 rgba(243, 208, 120, 0.22),
+        inset 0 -2px 4px rgba(0, 0, 0, 0.55);
+    }
+    .hw-btn-obsidian:hover:not(:disabled) {
+      background-color: #1D1824 !important;
+      border-color: #D4AF37 !important;
+      color: #FFFFFF !important;
+    }
+    .hw-btn:disabled,
+    .hw-btn[disabled] {
+      background-color: #15131A !important;
+      background-image: none !important;
+      color: #ACA29A !important;
+      border: 1px solid #4A3A1E !important;
+      box-shadow: none !important;
+      cursor: not-allowed !important;
+      opacity: 1 !important;
+    }
+    .hw-btn.is-copied {
+      background-color: #D4AF37 !important;
+      background-image: linear-gradient(180deg, #F3D078 0%, #D4AF37 100%) !important;
+      color: #040405 !important;
+      border-color: #F3D078 !important;
+      box-shadow: 0 0 16px rgba(243, 208, 120, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.5) !important;
+    }
+
+    /* Obsidian surfaces for sub-cards, inputs, pills, cover art */
+    body.deck-obsidian #preCueSlot {
+      background-color: #0D0B11 !important;
+      border: 1px solid rgba(212, 175, 55, 0.45) !important;
+      box-shadow: inset 0 1px 0 rgba(243, 208, 120, 0.16);
+    }
+    body.deck-obsidian #embedWrap,
+    body.deck-obsidian #iframePlaceholder,
+    body.deck-obsidian #youtubeWrap {
+      background-color: #050407 !important;
+      border-color: rgba(138, 101, 24, 0.55) !important;
+    }
+    body.deck-obsidian input[type="text"] {
+      background-color: #07060A !important;
+      border-color: rgba(138, 101, 24, 0.65) !important;
+      color: #F8F1E5 !important;
+    }
+    body.deck-obsidian input[type="text"]:focus {
+      border-color: #D4AF37 !important;
+    }
+    body.deck-obsidian .host-dropzone {
+      background-color: #07060A !important;
+      border-color: #8A6518 !important;
+    }
+    body.deck-obsidian .host-dropzone.is-dragover {
+      background-color: #161016 !important;
+      border-color: #F3D078 !important;
+    }
+    body.deck-obsidian .host-drop-btn {
+      background-color: #D4AF37 !important;
+      background-image: linear-gradient(180deg, #F3D078 0%, #D4AF37 100%) !important;
+      color: #040405 !important;
+      border-color: #F3D078 !important;
+    }
+    body.deck-obsidian .cover-art {
+      background-color: #100D14 !important;
+      border-color: rgba(212, 175, 55, 0.45) !important;
+    }
+    body.deck-obsidian .runtime-pill {
+      background-color: #120F17 !important;
+      color: #F3D078 !important;
+      border-color: rgba(212, 175, 55, 0.45) !important;
+    }
+    body.deck-obsidian .history-drawer {
+      background-color: #08070B !important;
+      border-color: rgba(138, 101, 24, 0.55) !important;
+    }
+    body.deck-obsidian .drawer-tab {
+      background-color: #121017 !important;
+      color: #D4C8BE !important;
+      border: 1px solid rgba(138, 101, 24, 0.45) !important;
+    }
+    body.deck-obsidian .drawer-tab[aria-pressed="true"],
+    body.deck-obsidian .drawer-tab.is-active {
+      background-color: #9E0B1A !important;
+      color: #FFFFFF !important;
+      border-color: #D4AF37 !important;
+    }
+    body.deck-obsidian .theme-btn-ghost {
+      background-color: #141118 !important;
+      color: #F8F1E5 !important;
+      border: 1px solid #8A6518 !important;
+    }
+    body.deck-obsidian .theme-btn-ghost:hover {
+      border-color: #D4AF37 !important;
+      background-color: #1E1924 !important;
+    }
+    body.deck-obsidian .theme-btn-primary {
+      background-color: #9E0B1A !important;
+      color: #FFFFFF !important;
+      border: 1px solid #D4AF37 !important;
+    }
+
+    /* Toast notification */
+    .deck-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 4.25rem;
+      transform: translateX(-50%);
+      z-index: 60;
+      max-width: min(560px, calc(100vw - 1.5rem));
+      padding: 0.6rem 1rem;
+      border-radius: 0.75rem;
+      background-color: #0C0A10;
+      color: #F8F1E5;
+      border: 1.5px solid #D4AF37;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.88), 0 0 16px rgba(212, 175, 55, 0.25);
+      font-size: 12px;
+      font-weight: 700;
+      text-align: center;
+    }
+    .deck-toast.is-warn {
+      border-color: #F3D078;
+      color: #F3D078;
+    }
+    .deck-toast.is-error {
+      border-color: #FF1A2E;
+      background-color: #1A080C;
+      color: #FFFFFF;
+    }
+
+    /* Stage Overlay Mode (reversible broadcast lower-third + collapsible right rail; never unmounts players) */
+    #stageOverlayBar {
+      display: none;
+    }
+    body.stage-overlay #stageOverlayBar {
+      display: flex;
+      position: fixed;
+      top: 0.65rem;
+      right: 0.75rem;
+      z-index: 55;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    body.stage-overlay .deck-header,
+    body.stage-overlay #addTrackSection {
+      display: none !important;
+    }
+    body.stage-overlay main#deckMain {
+      max-width: 100% !important;
+      padding: 0.75rem !important;
+      display: block !important;
+      min-height: 100vh;
+    }
+    body.stage-overlay #nowPlayingSection {
+      position: fixed;
+      left: 0.75rem;
+      bottom: 0.75rem;
+      width: min(680px, calc(100vw - 24rem));
+      max-width: calc(100vw - 1.5rem);
+      z-index: 40;
+      margin: 0;
+    }
+    body.stage-overlay.overlay-rail-hidden #nowPlayingSection {
+      width: min(760px, calc(100vw - 1.5rem));
+    }
+    body.stage-overlay #activePlaylistSection {
+      position: fixed !important;
+      top: 3.75rem !important;
+      right: 0.75rem !important;
+      bottom: 0.75rem !important;
+      width: min(350px, calc(100vw - 1.5rem)) !important;
+      max-height: calc(100vh - 4.5rem) !important;
+      z-index: 38;
+      margin: 0;
+    }
+    body.stage-overlay.overlay-rail-hidden #activePlaylistSection {
+      display: none !important;
+    }
+    @media (max-width: 767px) {
+      body.stage-overlay #nowPlayingSection {
+        left: 0.5rem;
+        right: 0.5rem;
+        bottom: 0.5rem;
+        width: calc(100vw - 1rem);
+        max-width: calc(100vw - 1rem);
+      }
+      body.stage-overlay #activePlaylistSection {
+        left: 0.5rem !important;
+        right: 0.5rem !important;
+        width: calc(100vw - 1rem) !important;
+      }
+    }
+  </style>
 </head>
-<body class="min-h-screen flex flex-col selection:bg-emerald-500 selection:text-slate-950">
+<body class="deck-obsidian min-h-screen flex flex-col selection:bg-emerald-500 selection:text-slate-950">
 
   <!-- Header + full-width status line -->
-  <header class="sticky top-0 z-30 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-3 pt-2 pb-1.5">
-    <div class="max-w-xl md:max-w-3xl lg:max-w-6xl mx-auto flex items-center gap-2 min-w-0">
-      <span class="theme-badge w-7 h-7 text-xs shrink-0" aria-hidden="true">DJ</span>
-      <h1 class="text-sm font-bold text-white truncate">DJ Deck</h1>
-      <span class="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-        v5.0
+  <header class="deck-header sticky top-0 z-30 border-b px-3 pt-2 pb-1.5">
+    <div class="max-w-xl md:max-w-3xl lg:max-w-6xl mx-auto deck-header-row">
+      <div class="deck-brand-group">
+        <span class="deck-brand-badge" aria-hidden="true">AIU</span>
+        <div class="min-w-0">
+          <h1 class="deck-brand-title truncate">AI: UNDERGROUND</h1>
+          <p class="deck-brand-sub truncate">AFTERPARTY HOST DECK</p>
+        </div>
+      </div>
+      <span id="onAirPill" class="hw-on-air" aria-label="On Air status">
+        <span class="hw-on-air-dot" aria-hidden="true"></span>ON AIR
       </span>
-      <span id="syncChip" class="ml-auto min-w-0 truncate text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">Local PC</span>
-      <button id="btnReset" type="button" aria-haspopup="dialog" aria-controls="resetModal" class="theme-btn theme-btn-ghost shrink-0" title="Reset lists and history (asks to confirm)">Reset</button>
+      <span class="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-slate-900 text-amber-300 border border-amber-500/40 shrink-0">
+        v5.1
+      </span>
+      <div class="deck-header-actions">
+        <span id="syncChip" class="min-w-0 truncate text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-900 text-amber-300 border border-amber-500/40">Local PC</span>
+        <button id="btnStageOverlay" type="button" aria-pressed="false" class="hw-btn hw-btn-obsidian text-[11px] uppercase px-2.5" title="Toggle Stage Overlay broadcast layout">Stage Overlay</button>
+        <button id="btnReset" type="button" aria-haspopup="dialog" aria-controls="resetModal" class="theme-btn theme-btn-ghost shrink-0" title="Reset lists and history (asks to confirm)">Reset</button>
+      </div>
     </div>
     <div class="max-w-xl md:max-w-3xl lg:max-w-6xl mx-auto mt-1 flex items-start gap-1.5 min-w-0" aria-live="polite">
       <span id="statusDot" class="mt-1 w-2 h-2 rounded-full shrink-0 bg-emerald-400"></span>
@@ -175,12 +603,37 @@
     </div>
   </header>
 
+  <!-- Floating controls shown only while STAGE OVERLAY is active -->
+  <div id="stageOverlayBar" role="toolbar" aria-label="Stage Overlay controls">
+    <button id="btnToggleRail" type="button" aria-pressed="false" class="hw-btn hw-btn-obsidian text-[11px] uppercase">← Hide Rail</button>
+    <button id="btnExitOverlay" type="button" class="hw-btn hw-btn-crimson text-[11px] uppercase">Exit Overlay</button>
+  </div>
+
   <!-- Phone: one column. lg: now-playing beside the queue. -->
-  <main class="flex-1 w-full mx-auto max-w-xl md:max-w-3xl lg:max-w-6xl p-2.5 pb-24 sm:p-4 md:p-5 lg:p-6 lg:pb-10 flex flex-col gap-3 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5">
+  <main id="deckMain" class="flex-1 w-full mx-auto max-w-xl md:max-w-3xl lg:max-w-6xl p-2.5 pb-24 sm:p-4 md:p-5 lg:p-6 lg:pb-10 flex flex-col gap-3 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5">
 
     <div class="flex flex-col gap-3 min-w-0">
     <!-- 1. Now Playing Deck -->
-    <section class="rounded-2xl bg-slate-900/95 border border-emerald-500/40 p-3 shadow-lg">
+    <section id="nowPlayingSection" class="kintsugi-panel kintsugi-panel-primary rounded-2xl p-3">
+      <svg class="kintsugi-corner kintsugi-corner-tl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 12 L24 8 L42 22 L54 18" stroke="#D4AF37" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 12 L11 28 L19 42 L14 56" stroke="#F3D078" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M24 8 L31 15 L29 25" stroke="#8A6518" stroke-width="1" stroke-linecap="round"/>
+        <path d="M5 18 L18 24 L33 34" stroke="#9E0B1A" stroke-opacity="0.7" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-tr" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L18 11 L28 7 L46 20" stroke="#D4AF37" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M18 11 L13 26 L21 39" stroke="#F3D078" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 20 L22 27" stroke="#9E0B1A" stroke-opacity="0.65" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-bl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L15 13 L25 10 L38 21" stroke="#8A6518" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M15 13 L10 30 L17 44" stroke="#D4AF37" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-br" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 14 L27 11 L44 23" stroke="#D4AF37" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 14 L12 29 L20 43" stroke="#F3D078" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
 
       <div class="flex items-start justify-between gap-2.5 mb-2">
         <div class="flex items-start gap-2.5 min-w-0 flex-1">
@@ -220,7 +673,7 @@
       <!-- Primary player: Suno's embed (never touched during queue/inbox edits) -->
       <div id="embedWrap" class="relative w-full rounded-xl overflow-hidden bg-slate-950 border border-slate-800 min-h-[152px]">
         <div id="iframePlaceholder" class="absolute inset-0 flex flex-col items-center justify-center p-3 text-center bg-slate-950 z-10">
-          <button id="btnMountFirstTrack" type="button" class="px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow">
+          <button id="btnMountFirstTrack" type="button" class="hw-btn hw-btn-gold px-4 text-xs uppercase">
             ▶ Load First Track from Playlist
           </button>
         </div>
@@ -277,21 +730,46 @@
       </details>
 
       <!-- Transport Bar (↻ and ⚠ need a second tap to confirm) -->
-      <div class="mt-2.5 flex items-center gap-2">
-        <button id="btnAdvanceNext" type="button" class="flex-1 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 text-slate-950 font-bold text-xs sm:text-sm shadow transition">
+      <div class="mt-2.5 flex flex-wrap items-center gap-2">
+        <button id="btnPauseResume" type="button" disabled class="hw-btn hw-btn-obsidian text-xs uppercase px-3">
+          ⏸ Pause
+        </button>
+        <button id="btnAdvanceNext" type="button" class="hw-btn hw-btn-crimson flex-1 text-xs sm:text-sm uppercase">
           ⏭ Play Next
         </button>
-        <button id="btnReloadCurrent" type="button" aria-label="Reload player (tap twice)" class="px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition">
+        <button id="btnCopyChatLink" type="button" disabled data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-3">
+          Copy Chat Link
+        </button>
+        <button id="btnReloadCurrent" type="button" aria-label="Reload player (tap twice)" class="hw-btn hw-btn-obsidian px-3 text-xs">
           ↻
         </button>
-        <button id="btnMarkFailed" type="button" aria-label="Mark song failed and skip (tap twice)" class="px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 font-semibold text-xs border border-rose-500/30 transition">
+        <button id="btnMarkFailed" type="button" aria-label="Mark song failed and skip (tap twice)" class="hw-btn hw-btn-obsidian px-3 text-xs">
           ⚠ Failed
         </button>
       </div>
     </section>
 
     <!-- 2. Fetch & Submit Box (Suno links, YouTube links, and local audio files) -->
-    <section class="rounded-2xl bg-slate-900/95 border border-slate-800 p-3">
+    <section id="addTrackSection" class="kintsugi-panel rounded-2xl p-3">
+      <svg class="kintsugi-corner kintsugi-corner-tl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 12 L24 8 L42 22 L54 18" stroke="#D4AF37" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 12 L11 28 L19 42 L14 56" stroke="#F3D078" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M24 8 L31 15 L29 25" stroke="#8A6518" stroke-width="1" stroke-linecap="round"/>
+        <path d="M5 18 L18 24 L33 34" stroke="#9E0B1A" stroke-opacity="0.7" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-tr" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L18 11 L28 7 L46 20" stroke="#D4AF37" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M18 11 L13 26 L21 39" stroke="#F3D078" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 20 L22 27" stroke="#9E0B1A" stroke-opacity="0.65" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-bl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L15 13 L25 10 L38 21" stroke="#8A6518" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M15 13 L10 30 L17 44" stroke="#D4AF37" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-br" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 14 L27 11 L44 23" stroke="#D4AF37" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 14 L12 29 L20 43" stroke="#F3D078" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
       <form id="addLinkForm" class="flex flex-col gap-2">
         <div class="flex items-center gap-2">
           <input
@@ -301,7 +779,7 @@
             aria-label="Discord chat, Suno, or YouTube Link"
             class="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400"
           >
-          <button id="btnFetchAndSubmit" type="submit" class="shrink-0 px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-slate-950 font-bold text-xs shadow transition">
+          <button id="btnFetchAndSubmit" type="submit" class="hw-btn hw-btn-crimson shrink-0 px-3.5 text-xs uppercase">
             Add to Playlist
           </button>
         </div>
@@ -332,7 +810,26 @@
     </div>
 
     <!-- 3. Always-Visible Active Playlist + Collapsible Played / Failed Drawer -->
-    <section id="activePlaylistSection" class="rounded-2xl bg-slate-900/95 border border-slate-800 p-3 flex-1 flex flex-col gap-2.5 min-w-0 lg:sticky lg:top-16 lg:max-h-[calc(100vh-5.5rem)]">
+    <section id="activePlaylistSection" class="kintsugi-panel rounded-2xl p-3 flex-1 flex flex-col gap-2.5 min-w-0 lg:sticky lg:top-16 lg:max-h-[calc(100vh-5.5rem)]">
+      <svg class="kintsugi-corner kintsugi-corner-tl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 12 L24 8 L42 22 L54 18" stroke="#D4AF37" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 12 L11 28 L19 42 L14 56" stroke="#F3D078" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M24 8 L31 15 L29 25" stroke="#8A6518" stroke-width="1" stroke-linecap="round"/>
+        <path d="M5 18 L18 24 L33 34" stroke="#9E0B1A" stroke-opacity="0.7" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-tr" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L18 11 L28 7 L46 20" stroke="#D4AF37" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M18 11 L13 26 L21 39" stroke="#F3D078" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 20 L22 27" stroke="#9E0B1A" stroke-opacity="0.65" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-bl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L15 13 L25 10 L38 21" stroke="#8A6518" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M15 13 L10 30 L17 44" stroke="#D4AF37" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-br" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 14 L27 11 L44 23" stroke="#D4AF37" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 14 L12 29 L20 43" stroke="#F3D078" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
       <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
         <div class="flex items-center gap-2 min-w-0">
           <h2 class="text-xs sm:text-sm font-bold text-white uppercase tracking-wide truncate">Active Playlist</h2>
@@ -352,11 +849,8 @@
       <!-- Collapsible Played & Failed drawer tucked below Active Playlist -->
       <details id="historyDrawer" class="history-drawer rounded-xl bg-slate-950/70 border border-slate-800 p-2">
         <summary class="flex items-center justify-between gap-2 px-1 py-1 text-xs font-bold text-slate-200 select-none">
-          <span>Played &amp; Failed</span>
-          <span class="flex items-center gap-1.5 text-[11px] font-mono">
-            <span class="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-200 border border-violet-500/30">Played <span id="countPlayed">0</span></span>
-            <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-200 border border-rose-500/30">Failed <span id="countFailed">0</span></span>
-          </span>
+          <span class="uppercase tracking-wider text-amber-300">PLAYED (<span id="countPlayed">0</span>) • FAILED (<span id="countFailed">0</span>)</span>
+          <span class="text-[10px] font-semibold text-slate-300 uppercase">Drawer ▾</span>
         </summary>
         <div class="mt-2 pt-2 border-t border-slate-800 flex flex-col gap-2">
           <div class="grid grid-cols-2 gap-1.5">
@@ -365,11 +859,11 @@
           </div>
 
           <!-- Played toolbar -->
-          <div id="playedToolbar" class="hidden flex items-center justify-between gap-2 px-1 pb-2 border-b border-slate-800">
-            <span class="text-[11px] text-slate-400 leading-snug">This session, newest first.</span>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button id="btnCopyPlayed" type="button" class="px-2.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 text-[11px] font-bold border border-violet-500/40">📋 Copy list</button>
-              <button id="btnClearPlayed" type="button" aria-label="Clear played history (tap twice)" class="px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold border border-slate-700">Clear</button>
+          <div id="playedToolbar" class="hidden flex flex-col gap-2 px-1 pb-2 border-b border-slate-800">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button id="btnExportSetlist" type="button" data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Export Setlist</button>
+              <button id="btnSendSunoPlaylist" type="button" class="hw-btn hw-btn-crimson text-[11px] uppercase px-2.5">Send to Suno Playlist</button>
+              <button id="btnClearPlayed" type="button" aria-label="Clear played history (tap twice)" class="hw-btn hw-btn-obsidian text-[11px] uppercase px-2.5 ml-auto">Clear</button>
             </div>
           </div>
 
@@ -402,6 +896,9 @@
     </div>
   </div>
 
+  <!-- Toast banner (v5.1) -->
+  <div id="deckToast" class="hidden deck-toast" role="status" aria-live="polite"></div>
+
   <!-- Undo bar (5 seconds after removing something) -->
   <div id="undoBar" class="hidden fixed inset-x-3 bottom-3 z-40 max-w-xl md:max-w-3xl lg:max-w-6xl mx-auto rounded-xl bg-slate-800 border border-slate-600 shadow-xl pl-3 pr-1.5 py-1.5 flex items-center justify-between gap-3" role="status">
     <span id="undoText" class="text-xs text-slate-100 truncate"></span>
@@ -411,7 +908,7 @@
   <script src="deck-slots.js"></script>
   <script>
     (function () {
-      const DECK_VERSION = '5.0';
+      const DECK_VERSION = '5.1';
       const Slots = window.AiuSlots;
       if (!Slots) throw new Error('deck-slots.js failed to load');
       // Live Worker (Cloudflare account subdomain musicman12091). #worker= still overrides this.
@@ -2266,6 +2763,13 @@
       }
 
       function renderNowPlayingMeta() {
+        const _copyBtn = document.getElementById('btnCopyChatLink');
+        if (_copyBtn) _copyBtn.disabled = !state.nowPlaying;
+        const _pauseBtn = document.getElementById('btnPauseResume');
+        if (_pauseBtn) {
+          _pauseBtn.disabled = !state.nowPlaying;
+          if (!state.nowPlaying) _pauseBtn.textContent = '⏸ Pause';
+        }
         const titleEl = document.getElementById('npTitle');
         const artistEl = document.getElementById('npArtist');
         const runtimeEl = document.getElementById('npRuntime');
@@ -2554,7 +3058,7 @@
 
         const drawerTab = state.activeTab === 'failed' ? 'failed' : 'played';
         document.getElementById('failedToolbar').classList.toggle('hidden', !(drawerTab === 'failed' && counts.failed > 0));
-        document.getElementById('playedToolbar').classList.toggle('hidden', !(drawerTab === 'played' && counts.played > 0));
+        document.getElementById('playedToolbar').classList.toggle('hidden', drawerTab !== 'played');
 
         document.querySelectorAll('.drawer-tab').forEach(function (btn) {
           const tab = btn.getAttribute('data-drawer');
@@ -2684,6 +3188,13 @@
           }
         }
 
+        const copyBtn = document.getElementById('btnCopyChatLink');
+        if (copyBtn) copyBtn.disabled = !state.nowPlaying;
+        const pauseBtn = document.getElementById('btnPauseResume');
+        if (pauseBtn) {
+          pauseBtn.disabled = !state.nowPlaying;
+          if (!state.nowPlaying) pauseBtn.textContent = '⏸ Pause';
+        }
         renderPreCue();
         mountPreCueEmbed();
       }
@@ -3128,15 +3639,198 @@
         return 'Played this session (' + new Date().toLocaleDateString() + ')\n' + lines.join('\n');
       }
 
-      function copyPlayed() {
-        const count = playedNewestFirst().length;
-        if (!count) {
-          setStatus('Nothing played yet', 'warn');
+      let toastTimer = null;
+      function showToast(msg, tone) {
+        const el = document.getElementById('deckToast');
+        if (el) {
+          el.textContent = msg;
+          el.classList.remove('hidden', 'is-warn', 'is-error');
+          if (tone === 'warn') el.classList.add('is-warn');
+          else if (tone === 'error') el.classList.add('is-error');
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(function () {
+            el.classList.add('hidden');
+          }, 3600);
+        }
+        setStatus(msg, tone || 'info');
+      }
+
+      // Synchronous branching inside click gesture: never calls execCommand inside an async .catch().
+      function copyTextSyncBranch(text) {
+        if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            navigator.clipboard.writeText(text).catch(function () { /* no async execCommand fallback */ });
+          } catch (err) { /* ignore */ }
+          return true;
+        }
+        let ok = false;
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '-9999px';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (err) {
+          ok = false;
+        }
+        return ok;
+      }
+
+      function flashCopiedGold(btn, label) {
+        if (!btn) return;
+        const orig = btn.dataset.origLabel || btn.textContent.trim();
+        btn.dataset.origLabel = orig;
+        btn.textContent = label || 'COPIED ✓';
+        btn.classList.add('is-copied');
+        clearTimeout(btn._copyFlashTimer);
+        btn._copyFlashTimer = setTimeout(function () {
+          btn.textContent = btn.dataset.origLabel || orig;
+          btn.classList.remove('is-copied');
+        }, 1800);
+      }
+
+      function playedInPlayOrder() {
+        return state.tracks
+          .filter(function (t) { return t && t.status === 'played'; })
+          .sort(function (a, b) { return (a.startedAt || 0) - (b.startedAt || 0); });
+      }
+
+      function copyNowPlayingChatLink() {
+        const btn = document.getElementById('btnCopyChatLink');
+        if (!state.nowPlaying || !btn || btn.disabled) return;
+        const line = AiuSlots.formatNowPlayingChatLine(state.nowPlaying);
+        if (!line) return;
+        btn.dataset.lastCopied = line;
+        copyTextSyncBranch(line);
+        flashCopiedGold(btn, 'COPIED ✓');
+        setStatus('Copied chat link: ' + line, 'info');
+      }
+
+      function exportPlayedSetlist() {
+        const btn = document.getElementById('btnExportSetlist');
+        const played = playedInPlayOrder();
+        if (!played.length) {
+          showToast('Nothing played yet', 'warn');
           return;
         }
-        copyText(playedListText()).then(function (ok) {
-          setStatus(ok ? 'Copied ' + count + ' played song(s) — paste anywhere' : 'Couldn\'t copy — try again', ok ? 'info' : 'error');
-        });
+        const setlistText = AiuSlots.formatPlayedSetlistText(played);
+        if (btn) btn.dataset.lastCopied = setlistText;
+        copyTextSyncBranch(setlistText);
+        flashCopiedGold(btn, 'COPIED ✓');
+
+        const payload = AiuSlots.buildPlayedSunoPayload(played);
+        const dateStr = new Date().toISOString().slice(0, 10);
+        const filename = 'aiu-setlist-' + dateStr + '.json';
+        try {
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+        } catch (err) { /* ignore download error */ }
+        showToast('Setlist copied & downloaded (' + filename + ')', 'info');
+      }
+
+      let sunoExportCooldownUntil = 0;
+      function sendToSunoPlaylist() {
+        const now = Date.now();
+        if (now < sunoExportCooldownUntil) return;
+        sunoExportCooldownUntil = now + 1500;
+
+        const btn = document.getElementById('btnSendSunoPlaylist');
+        if (btn) {
+          btn.disabled = true;
+          setTimeout(function () { btn.disabled = false; }, 1500);
+        }
+
+        const played = playedInPlayOrder();
+        const payload = AiuSlots.buildPlayedSunoPayload(played);
+        if (!payload.sunoClipIds.length) {
+          showToast('No played Suno tracks to export yet', 'warn');
+          return;
+        }
+
+        const requestId = 'suno_' + now + '_' + Math.random().toString(36).slice(2, 8);
+        if (document.documentElement.dataset.aiuSunoBridge === 'ready') {
+          window.postMessage({
+            type: 'AIU_EXPORT_SUNO_PLAYLIST',
+            requestId: requestId,
+            showTitle: payload.showTitle,
+            sunoClipIds: payload.sunoClipIds,
+            tracks: payload.tracks
+          }, window.location.origin);
+          showToast('Sent ' + payload.sunoClipIds.length + ' Suno track(s) to Local Suno Bridge', 'info');
+        } else {
+          const setlistText = AiuSlots.formatPlayedSetlistText(played);
+          copyTextSyncBranch(setlistText);
+          showToast('Local Suno Bridge extension not detected — setlist copied to clipboard', 'warn');
+        }
+      }
+
+      function togglePauseResume() {
+        const btn = document.getElementById('btnPauseResume');
+        if (!state.nowPlaying || !btn) return;
+        if (player.mode === 'native') {
+          const a = activeAudio();
+          if (a) {
+            if (a.paused) {
+              a.play().catch(function () {});
+              btn.textContent = '⏸ Pause';
+            } else {
+              a.pause();
+              btn.textContent = '▶ Resume';
+            }
+          }
+        } else if (player.mode === 'youtube') {
+          const paused = btn.dataset.paused === '1';
+          sendYouTubeCommand(paused ? 'playVideo' : 'pauseVideo');
+          btn.dataset.paused = paused ? '0' : '1';
+          btn.textContent = paused ? '⏸ Pause' : '▶ Resume';
+        } else {
+          setStatus('Use the Suno embed controls to pause or resume', 'info');
+        }
+      }
+
+      function updateRailToggleUi() {
+        const railHidden = document.body.classList.contains('overlay-rail-hidden');
+        const btn = document.getElementById('btnToggleRail');
+        if (btn) {
+          btn.textContent = railHidden ? '→ Show Rail' : '← Hide Rail';
+          btn.setAttribute('aria-pressed', railHidden ? 'true' : 'false');
+        }
+      }
+
+      function setStageOverlay(on) {
+        const active = !!on;
+        document.body.classList.toggle('stage-overlay', active);
+        const toggleBtn = document.getElementById('btnStageOverlay');
+        if (toggleBtn) toggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        if (active) {
+          // On < 768px, default HIDE RAIL active so mobile has 0 horizontal overflow
+          if (window.innerWidth < 768) {
+            document.body.classList.add('overlay-rail-hidden');
+          } else {
+            document.body.classList.remove('overlay-rail-hidden');
+          }
+          updateRailToggleUi();
+        } else {
+          document.body.classList.remove('overlay-rail-hidden');
+          updateRailToggleUi();
+        }
+      }
+
+      function copyPlayed() {
+        exportPlayedSetlist();
       }
 
       function clearPlayed() {
@@ -3438,10 +4132,34 @@
           if (e.target === this) closeResetModal();
         });
         document.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape' && !document.getElementById('resetModal').classList.contains('hidden')) closeResetModal();
+          if (e.key !== 'Escape') return;
+          const resetModalEl = document.getElementById('resetModal');
+          if (resetModalEl && !resetModalEl.classList.contains('hidden')) {
+            closeResetModal();
+            return;
+          }
+          if (!document.body.classList.contains('stage-overlay')) return;
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+          const drawerEl = document.getElementById('historyDrawer');
+          if (drawerEl && drawerEl.open) return;
+          setStageOverlay(false);
         });
 
-        document.getElementById('btnCopyPlayed').addEventListener('click', copyPlayed);
+        document.getElementById('btnCopyChatLink').addEventListener('click', copyNowPlayingChatLink);
+        document.getElementById('btnPauseResume').addEventListener('click', togglePauseResume);
+        document.getElementById('btnExportSetlist').addEventListener('click', exportPlayedSetlist);
+        document.getElementById('btnSendSunoPlaylist').addEventListener('click', sendToSunoPlaylist);
+        document.getElementById('btnStageOverlay').addEventListener('click', function () {
+          setStageOverlay(!document.body.classList.contains('stage-overlay'));
+        });
+        document.getElementById('btnExitOverlay').addEventListener('click', function () {
+          setStageOverlay(false);
+        });
+        document.getElementById('btnToggleRail').addEventListener('click', function () {
+          document.body.classList.toggle('overlay-rail-hidden');
+          updateRailToggleUi();
+        });
 
         document.getElementById('btnClearPlayed').addEventListener('click', function () {
           armOrRun(this, clearPlayed);

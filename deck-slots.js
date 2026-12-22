@@ -269,6 +269,96 @@
     return seal(state);
   }
 
+
+  var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  function extractUuid(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    var m = raw.match(UUID_RE);
+    return m ? m[0].toLowerCase() : null;
+  }
+
+  function safeHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    var s = raw.trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  }
+
+  function formatNowPlayingChatLine(track) {
+    if (!track || typeof track !== 'object') return '';
+    var title = String(track.title || '').trim();
+    if (!title) return '';
+    var artist = String(track.artist || '').trim();
+    var ttype = inferTrackType(track);
+    var url = ttype === 'file' ? '' : safeHttpUrl(track.canonicalUrl || track.url || track.originalUrl);
+    var out = 'Now Playing: ' + title;
+    if (artist) out += ' — ' + artist;
+    if (url) out += ' | ' + url;
+    return out;
+  }
+
+  function buildPlayedSunoPayload(tracks, opts) {
+    var list = Array.isArray(tracks) ? tracks : [];
+    var showTitle = (opts && opts.showTitle) || 'AI: UNDERGROUND — Afterparty Setlist';
+    var exportedAt = (opts && opts.exportedAt) || new Date().toISOString();
+    var sunoClipIds = [];
+    var seen = Object.create(null);
+    var exportedTracks = [];
+
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || typeof t !== 'object') continue;
+      var ttype = inferTrackType(t);
+      var url = ttype === 'file' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
+      var clipId = null;
+      if (ttype !== 'file' && ttype !== 'youtube') {
+        clipId = extractUuid(t.clipId)
+          || extractUuid(t.sunoId)
+          || extractUuid(t.canonicalUrl)
+          || extractUuid(t.url)
+          || extractUuid(t.originalUrl)
+          || extractUuid(t.songUuid);
+        if (clipId && !seen[clipId]) {
+          seen[clipId] = true;
+          sunoClipIds.push(clipId);
+        }
+      }
+      exportedTracks.push({
+        title: String(t.title || '').trim() || 'Untitled',
+        artist: String(t.artist || '').trim(),
+        url: url || null,
+        source: ttype,
+        clipId: clipId,
+        playedAt: t.startedAt || t.playedAt || null
+      });
+    }
+
+    return {
+      showTitle: showTitle,
+      exportedAt: exportedAt,
+      sunoClipIds: sunoClipIds,
+      tracks: exportedTracks
+    };
+  }
+
+  function formatPlayedSetlistText(tracks, showTitle) {
+    var list = Array.isArray(tracks) ? tracks.filter(Boolean) : [];
+    var header = (showTitle || 'AI: UNDERGROUND — Afterparty Setlist') + ' (' + new Date().toLocaleDateString() + ')';
+    var lines = [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      var title = String(t.title || '').trim() || 'Untitled';
+      var artist = String(t.artist || '').trim();
+      var ttype = inferTrackType(t);
+      var url = ttype === 'file' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
+      var line = (i + 1) + '. ' + title;
+      if (artist) line += ' — ' + artist;
+      if (url) line += ' | ' + url;
+      lines.push(line);
+    }
+    return header + '\n' + lines.join('\n');
+  }
+
   return {
     snapshot: snapshot,
     remainingPlaylist: remainingPlaylist,
@@ -277,6 +367,11 @@
     seal: seal,
     swapToPreCue: swapToPreCue,
     commitPlayed: commitPlayed,
-    reconcileRemote: reconcileRemote
+    reconcileRemote: reconcileRemote,
+    extractUuid: extractUuid,
+    safeHttpUrl: safeHttpUrl,
+    formatNowPlayingChatLine: formatNowPlayingChatLine,
+    buildPlayedSunoPayload: buildPlayedSunoPayload,
+    formatPlayedSetlistText: formatPlayedSetlistText
   };
 });

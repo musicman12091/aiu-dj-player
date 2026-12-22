@@ -2,8 +2,8 @@
    Same-origin static files only, all paths relative to this file (./), so the
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
-// v5 (deck v5.0): local PC Afterparty Host Deck, zero-CLS cover art, runtimes, null-safe Up Next swap.
-const CACHE = 'aiu-deck-shell-v5';
+// v6 (deck v5.1): Forged Obsidian & Kintsugi Gold overhaul, Chat-Share, Played Setlist / Suno Bridge.
+const CACHE = 'aiu-deck-shell-v6';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 
@@ -17,6 +17,7 @@ const SHELL = [
   './submit.html',
   './submit-uploader.js',
   './theme.css',
+  './assets/obsidian-bg.webp',
   './deck-slots.js',
   './manifest.json',
   './icons/icon-192.png',
@@ -62,7 +63,7 @@ self.addEventListener('fetch', function (event) {
 
   event.respondWith(
     fetch(request).then(function (response) {
-      const shellFile = /\.(html|js|css|json|png|svg)$/.test(url.pathname) || url.pathname.indexOf('/icons/') !== -1;
+      const shellFile = /\.(html|js|css|json|png|svg|webp)$/.test(url.pathname) || url.pathname.indexOf('/icons/') !== -1;
       if (response && response.ok && shellFile) {
         const copy = response.clone();
         caches.open(CACHE).then(function (cache) {

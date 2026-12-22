@@ -235,3 +235,133 @@ test('v5.0 swapToPreCue: swaps with populated preCue (displaced moves to playlis
   assert.equal(stateNull.preCue.source, 'suno');
   assert.deepEqual(slots.remainingPlaylist(stateNull).map((t) => t.id), ['yt1', 'f1']);
 });
+
+
+test('v5.1 formatNowPlayingChatLine: Suno, YouTube, local blob:/file:, blank artist, null track', () => {
+  // Suno track
+  assert.equal(
+    slots.formatNowPlayingChatLine({
+      title: 'Midnight Kintsugi',
+      artist: '@NeonHost',
+      canonicalUrl: 'https://suno.com/song/' + AAA
+    }),
+    'Now Playing: Midnight Kintsugi — @NeonHost | https://suno.com/song/' + AAA
+  );
+
+  // YouTube track via url
+  assert.equal(
+    slots.formatNowPlayingChatLine({
+      title: 'Afterparty Drop',
+      artist: 'DJ Channel',
+      source: 'youtube',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+    }),
+    'Now Playing: Afterparty Drop — DJ Channel | https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+  );
+
+  // Local blob: file omits URL
+  assert.equal(
+    slots.formatNowPlayingChatLine({
+      title: 'House Dub',
+      artist: 'Local Audio',
+      source: 'file',
+      url: 'blob:http://127.0.0.1:8765/1234-5678'
+    }),
+    'Now Playing: House Dub — Local Audio'
+  );
+
+  // file: URL also omitted
+  assert.equal(
+    slots.formatNowPlayingChatLine({
+      title: 'Raw Wav',
+      artist: 'Host',
+      url: 'file:///C:/music/raw.wav'
+    }),
+    'Now Playing: Raw Wav — Host'
+  );
+
+  // Blank artist omits em-dash segment
+  assert.equal(
+    slots.formatNowPlayingChatLine({
+      title: 'Instrumental Cut',
+      artist: '   ',
+      canonicalUrl: 'https://suno.com/song/' + BBB
+    }),
+    'Now Playing: Instrumental Cut | https://suno.com/song/' + BBB
+  );
+
+  // Null / undefined / empty title returns empty string
+  assert.equal(slots.formatNowPlayingChatLine(null), '');
+  assert.equal(slots.formatNowPlayingChatLine(undefined), '');
+  assert.equal(slots.formatNowPlayingChatLine({ title: '   ', artist: 'X' }), '');
+});
+
+test('v5.1 buildPlayedSunoPayload: resolved suno.com/s/... UUIDs, dedupe in play order, local/YT exclusion, empty guard', () => {
+  const played = [
+    // Resolved suno.com/s/... via clipId
+    {
+      title: 'Short Link One',
+      artist: '@Alpha',
+      url: 'https://suno.com/s/AbCdEf12',
+      clipId: AAA,
+      startedAt: 1000
+    },
+    // YouTube track (must be excluded from sunoClipIds)
+    {
+      title: 'YT Track',
+      artist: 'YT',
+      source: 'youtube',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      startedAt: 2000
+    },
+    // Local file (must be excluded from sunoClipIds, blob URL stripped)
+    {
+      title: 'Local MP3',
+      artist: 'Local Audio',
+      source: 'file',
+      url: 'blob:http://127.0.0.1/local-1',
+      startedAt: 3000
+    },
+    // Duplicate of AAA via sunoId (must dedupe)
+    {
+      title: 'Short Link One Replay',
+      artist: '@Alpha',
+      sunoId: AAA.toUpperCase(),
+      url: 'https://suno.com/s/AbCdEf12',
+      startedAt: 4000
+    },
+    // Resolved suno.com/s/... via songUuid
+    {
+      title: 'Short Link Two',
+      artist: '@Bravo',
+      originalUrl: 'https://suno.com/s/XyZ98765',
+      songUuid: BBB,
+      startedAt: 5000
+    },
+    // Direct canonical Suno URL
+    {
+      title: 'Canonical Three',
+      artist: '@Charlie',
+      canonicalUrl: 'https://suno.com/song/' + CCC,
+      startedAt: 6000
+    }
+  ];
+
+  const payload = slots.buildPlayedSunoPayload(played, { showTitle: 'Test Show', exportedAt: '2026-12-22T00:00:00.000Z' });
+  assert.equal(payload.showTitle, 'Test Show');
+  assert.equal(payload.exportedAt, '2026-12-22T00:00:00.000Z');
+  assert.deepEqual(payload.sunoClipIds, [AAA, BBB, CCC]);
+  assert.equal(payload.tracks.length, 6);
+  assert.equal(payload.tracks[2].url, null); // blob: stripped
+
+  // Empty guard: empty array or only non-Suno tracks yields empty sunoClipIds
+  assert.deepEqual(slots.buildPlayedSunoPayload([]).sunoClipIds, []);
+  assert.deepEqual(
+    slots.buildPlayedSunoPayload([
+      { title: 'Only YT', source: 'youtube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      { title: 'Only Local', source: 'file', url: 'blob:http://127.0.0.1/abc' },
+      { title: 'Unresolved Short', originalUrl: 'https://suno.com/s/NoUuidYet', songUuid: 'short-NoUuidYet' }
+    ]).sunoClipIds,
+    []
+  );
+});
