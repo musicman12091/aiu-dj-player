@@ -861,7 +861,7 @@
           <!-- Played toolbar -->
           <div id="playedToolbar" class="hidden flex flex-col gap-2 px-1 pb-2 border-b border-slate-800">
             <div class="flex flex-wrap items-center gap-1.5">
-              <button id="btnExportSetlist" type="button" data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Export Setlist</button>
+              <button id="btnExportSetlist" type="button" disabled data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Export Setlist</button>
               <button id="btnSendSunoPlaylist" type="button" class="hw-btn hw-btn-crimson text-[11px] uppercase px-2.5">Send to Suno Playlist</button>
               <button id="btnClearPlayed" type="button" aria-label="Clear played history (tap twice)" class="hw-btn hw-btn-obsidian text-[11px] uppercase px-2.5 ml-auto">Clear</button>
             </div>
@@ -3043,6 +3043,7 @@
 
       function renderQueue() {
         const counts = { queued: 0, played: 0, failed: 0 };
+        syncExportSetlistButton();
         state.tracks.forEach(function (t) {
           if (!t) return;
           if (t.status === 'queued') counts.queued += 1;
@@ -3695,6 +3696,14 @@
         }, 1800);
       }
 
+      // EXPORT SETLIST is only available once at least one track has been played.
+      function syncExportSetlistButton() {
+        const btn = document.getElementById('btnExportSetlist');
+        if (!btn) return;
+        const hasPlayed = state.tracks.some(function (t) { return t && t.status === 'played'; });
+        btn.disabled = !hasPlayed;
+      }
+
       function playedInPlayOrder() {
         return state.tracks
           .filter(function (t) { return t && t.status === 'played'; })
@@ -3715,6 +3724,7 @@
       function exportPlayedSetlist() {
         const btn = document.getElementById('btnExportSetlist');
         const played = playedInPlayOrder();
+        if (btn && btn.disabled) return;
         if (!played.length) {
           showToast('Nothing played yet', 'warn');
           return;

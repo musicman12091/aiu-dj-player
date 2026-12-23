@@ -144,7 +144,7 @@ test('v5.1: guest page stays locked down (no AIU/Underground); host deck carries
   assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
 });
 
-test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v6 + obsidian texture', () => {
+test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v7 + obsidian texture', () => {
   for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
   const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
   for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
@@ -156,7 +156,7 @@ test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v6 + obsi
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v6';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v7';/);
   assert.match(sw, /\.\/assets\/obsidian-bg\.webp/);
 });
 

@@ -3,7 +3,7 @@
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
 // v6 (deck v5.1): Forged Obsidian & Kintsugi Gold overhaul, Chat-Share, Played Setlist / Suno Bridge.
-const CACHE = 'aiu-deck-shell-v6';
+const CACHE = 'aiu-deck-shell-v7';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 

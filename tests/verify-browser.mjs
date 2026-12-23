@@ -1013,12 +1013,12 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV6: swText.includes('aiu-deck-shell-v6'),
+      swHasV6: swText.includes('aiu-deck-shell-v7'),
       swHasTex: swText.includes('./assets/obsidian-bg.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 obsidian texture 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v6, 0 leading /assets/',
+  check(G, 'v1 obsidian texture 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v7, 0 leading /assets/',
     visualAudit.bgHasObsidian && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
     visualAudit.swHasV6 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
@@ -1032,6 +1032,23 @@ async function v51KintsugiScenario(vp) {
   const emptyGuardToast = await evaluate('document.getElementById("deckToast").textContent.trim()');
   check(G, 'v2 SEND TO SUNO PLAYLIST empty guard shows exact toast',
     emptyGuardToast === 'No played Suno tracks to export yet', { toast: emptyGuardToast });
+  // EXPORT SETLIST disabled while played.length === 0 (fresh deck)
+  const expEmpty = `(async () => {
+    const b = document.getElementById('btnExportSetlist');
+    const played = window.__aiuDeck.getState().tracks.filter((t) => t.status === 'played').length;
+    b.dataset.lastCopied = '';
+    b.click();
+    await new Promise((r) => setTimeout(r, 60));
+    return { played, disabled: b.disabled, lastCopied: b.dataset.lastCopied || '', text: b.textContent.trim(), cursor: getComputedStyle(b).cursor };
+  })()`;
+  const expIdle = await evaluate(expEmpty);
+  check(G, 'e1 EXPORT SETLIST disabled when played.length === 0 and cannot export',
+    expIdle.played === 0 && expIdle.disabled === true && expIdle.lastCopied === '' && expIdle.text !== 'COPIED ✓', expIdle);
+  mkdirSync(resolve(repo, 'scratch/after-v51'), { recursive: true });
+  await evaluate('document.getElementById("btnExportSetlist").scrollIntoView({ block: "center" }); true');
+  await sleep(60);
+  const expShot = await S('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(resolve(repo, 'scratch/after-v51/after-' + vp + '-export-disabled.png'), Buffer.from(expShot.data, 'base64'));
   await evaluate('document.getElementById("historyDrawer").open = false; true');
 
   // (3) Seed Suno track + Local .mp3 track so we can test COPY CHAT LINK, PLAYED export/Suno bridge, and STAGE OVERLAY with live <audio>
@@ -1075,8 +1092,17 @@ async function v51KintsugiScenario(vp) {
   const mainShot = await S('Page.captureScreenshot', { format: 'png' });
   writeFileSync(resolve(repo, 'scratch/after-v51/after-' + vp + '.png'), Buffer.from(mainShot.data, 'base64'));
 
+  // One track is playing but nothing is played yet: EXPORT SETLIST stays disabled
+  const expPlaying = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, disabled: document.getElementById("btnExportSetlist").disabled }))()');
+  check(G, 'e2 EXPORT SETLIST still disabled while a track plays but none is played',
+    expPlaying.played !== 0 || expPlaying.disabled === true, expPlaying);
+
   // Advance to local .mp3 (moves Suno track into Played!)
   await click('#btnAdvanceNext');
+  await sleep(500);
+  const expAfterPlayed = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, disabled: document.getElementById("btnExportSetlist").disabled }))()');
+  check(G, 'e3 EXPORT SETLIST enabled after a track has been played',
+    expAfterPlayed.played >= 1 && expAfterPlayed.disabled === false, expAfterPlayed);
   await sleep(500);
 
   // Test COPY CHAT LINK on local .mp3 omits blob: URL
@@ -1085,6 +1111,14 @@ async function v51KintsugiScenario(vp) {
   const copyLocal = await evaluate('document.getElementById("btnCopyChatLink").dataset.lastCopied || ""');
   check(G, 'v4 COPY CHAT LINK on local audio omits blob:/file: URL',
     copyLocal.startsWith('Now Playing: ') && !copyLocal.includes('blob:') && !copyLocal.includes(' | '), { lastCopied: copyLocal });
+
+  // Reload keeps played history and the enabled state
+  await navigate(BASE + 'index.html');
+  await sleep(300);
+  await installProbes();
+  const expReload = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, disabled: document.getElementById("btnExportSetlist").disabled }))()');
+  check(G, 'e4 EXPORT SETLIST stays enabled after reload with played history',
+    expReload.played >= 1 && expReload.disabled === false, expReload);
 
   // Wait out the 1.5s Suno button cooldown from v2, then test Played Drawer: EXPORT SETLIST + SEND TO SUNO PLAYLIST sync fallback
   await sleep(1600);
@@ -1149,6 +1183,25 @@ async function v51KintsugiScenario(vp) {
   check(G, 'v9 WCAG AA >= 4.5:1 across kintsugi main, Played drawer, and Stage Overlay',
     allC.failures.length === 0, { textNodesChecked: allC.checked, minRatio: allC.min, minAt: allC.minAt, failures: allC.failures.slice(0, 6) });
 
+  // Clear played (tap twice) disables EXPORT SETLIST again; confirmed Reset + reload stays disabled
+  await evaluate('document.getElementById("historyDrawer").open = true; true');
+  await click('#tabPlayed');
+  await click('#btnClearPlayed');
+  await click('#btnClearPlayed');
+  await sleep(150);
+  const expCleared = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, disabled: document.getElementById("btnClearPlayed") && document.getElementById("btnExportSetlist").disabled }))()');
+  check(G, 'e5 EXPORT SETLIST disabled again after played history is cleared',
+    expCleared.played === 0 && expCleared.disabled === true, expCleared);
+  await evaluate('document.getElementById("historyDrawer").open = false; true');
+  await click('#btnReset');
+  await click('#btnResetConfirm');
+  await sleep(150);
+  await navigate(BASE + 'index.html');
+  await sleep(300);
+  const expReset = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, disabled: document.getElementById("btnExportSetlist").disabled }))()');
+  check(G, 'e6 EXPORT SETLIST disabled after confirmed Reset and reload',
+    expReset.played === 0 && expReset.disabled === true, expReset);
+
   const mine = errors.slice(errBefore);
   check(G, 'a 0 console errors / 0 page errors / 0 404s in v51KintsugiScenario', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
 }
@@ -1179,7 +1232,7 @@ function paletteMatrix() {
 }
 
 // ---------- main ----------
-const hardStop = setTimeout(() => { console.log('HARD STOP at 85s'); shutdown(124); }, 85000);
+const hardStop = setTimeout(() => { console.log('HARD STOP at 89s'); shutdown(124); }, 89000);
 try {
   paletteMatrix();
   cdp = new CDP(await wsUrl());
