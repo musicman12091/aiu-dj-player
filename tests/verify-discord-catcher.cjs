@@ -1,0 +1,195 @@
+/* Loads the real extension (tools/discord-link-catcher) into Chromium and drives it end to end:
+   a stand-in Discord channel page -> Arm in the popup -> new messages -> the host deck's Bot Inbox.
+   discord.com is never contacted: the page at that address is a local fixture with the same message
+   markup (li#chat-messages-<channel>-<message>, #message-username-<id>, #message-content-<id>).
+   The markup is written from Discord's web client as known when this was written; it has not been
+   checked against the live site from this test.
+
+   Needs Playwright with its bundled Chromium (extensions do not load in branded Chrome).
+     node tests/static-server.mjs 8766 &
+     node tests/verify-discord-catcher.cjs            (PORT=8766 is optional) */
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { join } = require('node:path');
+const { loadWorker, KEY } = require('./lib-worker-fixture.cjs');
+
+const REPO = join(__dirname, '..');
+const EXT = join(REPO, 'tools/discord-link-catcher');
+const PORT = Number(process.env.PORT) || 8766;
+const BASE = 'http://127.0.0.1:' + PORT + '/aiu-dj-player/';
+const G = '111111111111111111', CH = '222222222222222222', OTHER = '333333333333333333';
+const CHANNEL = 'https://discord.com/channels/' + G + '/' + CH;
+const song = (n) => 'https://suno.com/song/' + String(n).repeat(8) + '-' + String(n).repeat(4) + '-4' + String(n).repeat(3) + '-8' + String(n).repeat(3) + '-' + String(n).repeat(12);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Timer polling: a tab that is not in front gets no animation frames, so the default would stall.
+const until = (page, fn, arg) => page.waitForFunction(fn, arg, { polling: 200, timeout: 15000 }).catch(async (e) => {
+  const seen = await page.evaluate(() => (document.querySelector('#state') || document.querySelector('#v6InboxList') || document.body).innerText).catch(() => '?');
+  throw new Error(e.message.split('\n')[0] + ' | waiting for: ' + String(fn).slice(0, 120) + ' | page shows: ' + seen);
+});
+const passed = [];
+const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
+
+const row = (id, channel, author, body) => '<li id="chat-messages-' + channel + '-' + id + '"><div>' +
+  (author ? '<h3><span id="message-username-' + id + '">' + author + '</span></h3>' : '') +
+  '<div id="message-content-' + id + '">' + body + '</div><div id="message-accessories-' + id + '"></div></div></li>';
+const link = (href) => '<a href="' + href + '">' + href + '</a>';
+const discordPage = (channel) => '<!doctype html><title>Discord fixture</title><link rel="icon" href="data:,"><main><ol data-list-id="chat-messages">' +
+  row('1000000000000000001', channel, 'OldUser', 'posted before arming ' + link(song(9))) +
+  row('1000000000000000002', channel, 'OldUser', 'just chatting') + '</ol></main>';
+
+(async () => {
+  const W = await loadWorker(REPO);
+  // The extension's background script cannot be intercepted, so the Worker is also reachable here.
+  const shim = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const init = { method: req.method, headers: req.headers };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) init.body = Buffer.concat(chunks);
+    const out = await W.worker.fetch(new Request('http://127.0.0.1' + req.url, init), W.env, {});
+    res.writeHead(out.status, Object.fromEntries(out.headers));
+    res.end(Buffer.from(await out.arrayBuffer()));
+  });
+  await new Promise((r) => shim.listen(0, '127.0.0.1', r));
+  const WORKER = 'http://127.0.0.1:' + shim.address().port;
+
+  const ctx = await chromium.launchPersistentContext('', {
+    channel: 'chromium', headless: true, viewport: { width: 1280, height: 800 },
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-extensions-except=' + EXT, '--load-extension=' + EXT]
+  });
+  try {
+    const discordRequests = [], errors = [];
+    await ctx.route('**/*', async (route) => {
+      const u = new URL(route.request().url());
+      // the extension's own pages and scripts, and the local deck, load for real
+      if (u.protocol === 'chrome-extension:' || u.hostname === '127.0.0.1') return route.continue();
+      if (u.hostname === 'discord.com') {
+        discordRequests.push(route.request().method() + ' ' + u.pathname);
+        const m = u.pathname.match(/^\/channels\/\d+\/(\d+)$/);
+        return route.fulfill({ contentType: 'text/html', body: discordPage(m ? m[1] : CH) });
+      }
+      if (u.hostname.endsWith('workers.dev')) return route.fulfill({ status: 200, json: { ok: false, error: 'offline_in_test' }, headers: { 'access-control-allow-origin': '*' } });
+      if (/\.(jpe?g|png|webp)$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64') });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{}', headers: { 'access-control-allow-origin': '*' } });
+    });
+    let [sw] = ctx.serviceWorkers();
+    if (!sw) sw = await ctx.waitForEvent('serviceworker');
+    const extId = sw.url().split('/')[2];
+
+    const openDeck = async () => {
+      const p = await ctx.newPage();
+      p.on('pageerror', (e) => errors.push(e.message));
+      await p.goto(BASE);
+      await until(p, () => !!window.__aiuDeck);
+      return p;
+    };
+    let deck = await openDeck();
+    const inbox = () => deck.locator('#v6InboxList').innerText();
+
+    const discord = await ctx.newPage();
+    discord.on('pageerror', (e) => errors.push(e.message));
+    const post = (id, author, body, channel) => discord.evaluate(([html]) => { document.querySelector('ol').insertAdjacentHTML('beforeend', html); }, [row(id, channel || CH, author, body)]);
+
+    // ---- a direct-message page can never be armed
+    await discord.goto('https://discord.com/channels/@me');
+    const tabId = await sw.evaluate(async () => {
+      for (const t of await chrome.tabs.query({})) {
+        try { const s = await chrome.tabs.sendMessage(t.id, { type: 'AIU_STATUS' }); if (s && s.page === 'discord') return t.id; } catch (e) { /* not this tab */ }
+      }
+      return null;
+    });
+    assert.ok(tabId, 'the content script answers on discord.com/channels/*');
+    const popup = await ctx.newPage();
+    popup.on('pageerror', (e) => errors.push(e.message));
+    await popup.goto('chrome-extension://' + extId + '/popup.html?tab=' + tabId);
+    await until(popup, () => document.querySelector('#state').textContent === 'Not a server channel');
+    assert.equal(await popup.locator('#arm').isDisabled(), true);
+    ok('direct-message page: not armable');
+
+    // ---- one exact server channel: nothing happens until Arm
+    await discord.goto(CHANNEL);
+    await until(popup, () => document.querySelector('#state').textContent === 'Ready · not armed');
+    await post('1000000000000000003', 'Early', 'not armed yet ' + link(song(8)));
+    await sleep(700);
+    assert.doesNotMatch(await inbox(), /Early/);
+    await popup.locator('#arm').click();
+    await until(popup, () => /^ARMED/.test(document.querySelector('#state').textContent));
+    ok('idle until Arm is pressed');
+
+    // ---- only new messages in the armed channel, each link once
+    await post('1000000000000000000', 'History', 'older message scrolled into view ' + link(song(7)));
+    await post('1000000000000000010', 'Repost', 'link that was on screen at Arm time ' + link(song(9)));
+    await post('1000000000000000011', 'Alice\u202E', 'my new one! ' + link(song(1) + '?sh=abc') + ' enjoy ' + link('https://example.com/other'));
+    await post('1000000000000000012', '', link('https://youtu.be/dQw4w9WgXcQ?si=x') + ' and a playlist ' + link('https://suno.com/playlist/55555555-5555-4555-8555-555555555555'));
+    await post('1000000000000000013', 'Carol', 'same song again ' + link(song(1)));
+    await post('1000000000000000014', 'Elsewhere', 'other channel ' + link(song(6)), OTHER);
+    await until(deck, () => document.querySelectorAll('#v6InboxList .v6-inbox-row').length === 2);
+    await sleep(600);
+    const text = await inbox();
+    assert.equal(await deck.locator('#v6InboxList .v6-inbox-row').count(), 2, text);
+    assert.match(text, /Suno song · 11111111\nAlice · Discord · this PC only\n“my new one! enjoy”/);
+    assert.match(text, /YouTube · dQw4w9WgXcQ\nAlice · Discord · this PC only/, 'a follow-up message without a name header belongs to the same author');
+    assert.doesNotMatch(text, /History|Repost|Carol|Elsewhere|Early|OldUser|55555555/);
+    assert.match(await popup.locator('#state').textContent(), /ARMED · 2 link/);
+    ok('captures only new messages of the armed channel, once per link, into the deck Bot Inbox');
+
+    // ---- read-only: the Discord tab made no request of its own, and nothing reached the Worker
+    assert.deepEqual([...new Set(discordRequests)], ['GET /channels/@me', 'GET /channels/' + G + '/' + CH]);
+    assert.equal(W.ops.put, 0, 'no Worker write');
+    ok('no network activity from the Discord tab, no Worker writes');
+
+    // ---- approving in the deck uses the captured name
+    await deck.locator('.v6-inbox-row').filter({ hasText: 'Suno song' }).getByRole('button', { name: 'Approve' }).click();
+    await until(deck, () => window.__aiuDeck.getState().tracks.length === 1);
+    const added = await deck.evaluate(() => window.__aiuDeck.getState().tracks[0]);
+    assert.deepEqual([added.songUuid, added.submittedBy, added.blurb], ['11111111-1111-4111-8111-111111111111', 'Alice', 'my new one! enjoy']);
+    ok('approve adds the track with the Discord name');
+
+    // ---- leaving the channel (Discord changes channel without a page load) disarms
+    await discord.evaluate((p) => history.pushState({}, '', p), '/channels/' + G + '/' + OTHER);
+    await until(popup, () => document.querySelector('#state').textContent === 'Ready · not armed');
+    await post('1000000000000000020', 'AfterLeave', link(song(5)), OTHER);
+    await post('1000000000000000021', 'AfterLeave', link(song(4)));
+    await sleep(900);
+    assert.doesNotMatch(await inbox(), /AfterLeave/);
+    ok('leaving the armed channel disarms');
+
+    // ---- no deck tab open and no key: held, then delivered when the deck opens
+    await discord.evaluate((p) => history.pushState({}, '', p), '/channels/' + G + '/' + CH);
+    await until(popup, () => !document.querySelector('#arm').disabled);
+    await popup.locator('#arm').click();
+    await until(popup, () => /^ARMED/.test(document.querySelector('#state').textContent));
+    await deck.close();
+    await post('1000000000000000030', 'Held', 'while the deck was closed ' + link(song(3)));
+    await until(popup, () => /1 waiting for a deck tab/.test(document.querySelector('#stats').textContent));
+    deck = await openDeck();
+    await until(deck, () => document.querySelector('#v6InboxList').textContent.includes('Held'));
+    assert.match(await inbox(), /Suno song · 33333333\nHeld · Discord · this PC only/);
+    assert.match(await inbox(), /YouTube · dQw4w9WgXcQ/, 'captures not yet approved survive a deck reload');
+    ok('held while no deck tab is open, delivered when it opens');
+
+    // ---- optional: with a host key and no deck tab, the link goes to the Worker inbox
+    await deck.close();
+    await popup.locator('summary').click();
+    await popup.locator('#workerUrl').fill(WORKER);
+    await popup.locator('#hostKey').fill(KEY);
+    await popup.locator('#save').click();
+    await until(popup, () => /Saved/.test(document.querySelector('#saved').textContent));
+    assert.equal(await popup.locator('#hostKey').inputValue(), '', 'the key is not left in the form');
+    await post('1000000000000000040', 'ViaWorker', 'deck is closed ' + link('https://www.youtube.com/watch?v=abcdefghijk'));
+    for (let i = 0; i < 40 && ![...W.kv.m.keys()].some((k) => k.startsWith('sub:')); i++) await sleep(250);
+    const subs = [...W.kv.m.keys()].filter((k) => k.startsWith('sub:'));
+    assert.equal(subs.length, 1);
+    const record = JSON.parse(W.kv.value(subs[0]));
+    assert.deepEqual([record.songUuid, record.submittedBy, record.blurb, record.source, record.title], ['yt-abcdefghijk', 'ViaWorker', 'deck is closed', 'ingest', 'A YouTube title']);
+    await until(popup, () => /1 to Worker/.test(document.querySelector('#stats').textContent));
+    ok('host-key fallback posts to /inbox/ingest');
+
+    assert.deepEqual(errors, []);
+    ok('no page errors');
+    console.log('SUMMARY discord catcher: ' + passed.length + ' groups passed');
+  } finally {
+    await ctx.close();
+    shim.close();
+  }
+})().catch((e) => { console.error(e); console.log('FAIL discord catcher'); process.exitCode = 1; });

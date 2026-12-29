@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "AIU Discord Link Catcher",
+  "version": "1.0.0",
+  "description": "Read-only. After you press Arm in one Discord channel, new Suno and YouTube links are passed to your AIU host deck.",
+  "action": { "default_popup": "popup.html", "default_title": "AIU Discord Link Catcher" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://musicman12091.github.io/aiu-dj-player/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://discord.com/channels/*"],
+      "js": ["core.js", "content-discord.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://musicman12091.github.io/aiu-dj-player/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": ["content-deck.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

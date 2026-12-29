@@ -2,10 +2,10 @@
    Same-origin static files only, all paths relative to this file (./), so the
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
-// Broadcast suite v6.0 on Studio v5.0. This origin also hosts other apps.
-const CACHE = 'aiu-deck-shell-v9';
+// Broadcast suite v6.0 (auto-lyrics, playlist import, Discord capture) on Studio v5.0. This origin also hosts other apps.
+const CACHE = 'aiu-deck-shell-v10';
 // Worker routes, in case the Worker is ever served from this same origin.
-const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
+const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|inbox\/ingest|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 
 function networkOnly(url) {
   if (url.origin !== self.location.origin) return true; // aiu-dj-worker (*.workers.dev), Suno, YouTube…

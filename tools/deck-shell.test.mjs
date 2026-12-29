@@ -159,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v9';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v10';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -258,7 +258,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
       delete: key => removed.push(key)
     }
   };
@@ -270,7 +270,7 @@ test('every installed shell path exists and activation only removes obsolete hos
   }
   assert.ok(installed.includes('./assets/castle-ice.webp'));
   for (const path of installed) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
-  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8']);
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9']);
 });
 
 test('Studio keeps exactly one of each persistent player and a multiline playlist input', () => {

@@ -1,8 +1,9 @@
 // aiu-dj-worker — backend for the AI: Underground DJ Deck
 //
-// GET  /resolve?url=<suno link | short link | song id>  → song id + metadata
+// GET  /resolve?url=<suno link | short link | song id>  → song id + metadata (+ lyrics when the page has them)
+// GET  /resolve?url=https://suno.com/playlist/<id>       → { kind: "playlist", tracks: [...] } (public playlists, ≤ 75 songs)
 // GET  /stream?id=<song id>                             → Suno MP3 relayed with CORS + byte ranges
-// GET  /queue                                           → saved deck state (public read)
+// GET  /queue                                           → saved deck state (public read, cacheable for 10 s)
 // POST /queue   (header X-AIU-Host-Key)                 → save deck state (≤ 500 tracks)
 // GET  /playlist                                        → slim public view for the guest page
 // POST /login   { name, pin }                          → check a guest name + 4-digit PIN (first use claims the name)
@@ -10,6 +11,8 @@
 // POST /unsubmit { name, pin, songUuid, subId }         → guest takes back their own song (until it plays)
 // GET  /inbox[?since=]  (header X-AIU-Host-Key)         → waiting guest requests + take-backs (deck pulls these)
 // POST /inbox/ack { ids, withdrawn } (header X-AIU-Host-Key) → remove requests/take-backs the deck has handled
+// POST /inbox/ingest { items: [{ url, submittedBy, blurb, capturedAt }] } (header X-AIU-Host-Key)
+//        → host-side intake (e.g. the Discord link catcher): Suno + YouTube links straight into the inbox, no cooldown
 // POST /account/reset { name } (header X-AIU-Host-Key)  → forget a guest's PIN so they can pick a new one
 // POST /reset { confirm: "reset-all" } (header X-AIU-Host-Key) → DRAFT 3.5.0: empty the saved queue (Pending,
 //        Playlist, Pre-cue, Now Playing, Played, Failed) AND the guest inbox + take-back list. Guest names/PINs stay.
@@ -22,9 +25,9 @@
 // Bindings: AIU_QUEUE_KV (KV namespace), AIU_HOST_KEY (secret), STREAM_ENABLED ("true" to relay audio; default off),
 // SUBMIT_GAP_SECONDS (optional, default 15: minimum gap between requests from one address),
 // UPLOADS_ENABLED ("true" turns on the draft /upload route; default off).
-// TEST_SUNO_ORIGIN / TEST_CDN_ORIGINS exist only for local tests; never set them in production.
+// TEST_SUNO_ORIGIN / TEST_SUNO_API_ORIGIN / TEST_YT_ORIGIN / TEST_CDN_ORIGINS exist only for local tests; never set them in production.
 
-const VERSION = '3.5.0';
+const VERSION = '3.6.0';
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const UUID_FULL = new RegExp('^' + UUID_SRC + '$');
 const SONG_PATH = new RegExp('/(?:song|embed)/(' + UUID_SRC + ')', 'i');
@@ -57,6 +60,15 @@ const WITHDRAWN_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const UPL_PREFIX = 'upl:';
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // KV values cap at 25 MiB; keep headroom
 const UPLOAD_TYPES = { wav: ['audio/wav', 'audio/x-wav'], ogg: ['audio/ogg'], mp3: ['audio/mpeg'] };
+const MAX_LYRICS = 30000; // characters; lyrics go to the host deck only, never into the public queue
+const MAX_PLAYLIST_TRACKS = 75;
+const PLAYLIST_TTL_MS = 5 * 60 * 1000;
+const MAX_JSON_BYTES = 2000000;
+const YT_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const MAX_INGEST_ITEMS = 20;
+const MAX_INGEST_BYTES = 16000;
+const QUEUE_READ_TTL_MS = 10 * 1000; // listeners poll GET /queue; one KV read serves them all for this long
+const QUEUE_CACHE_CONTROL = 'public, max-age=10';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -68,6 +80,9 @@ const CORS = {
 
 // Per-isolate memory cache for /resolve (the Cache API is a no-op on workers.dev).
 const resolveMemo = new Map();
+// Per-isolate copy of the last GET /queue answer. Backs up the edge cache ([cache] in wrangler.toml):
+// even when every request reaches the Worker, the KV is read at most once per QUEUE_READ_TTL_MS.
+let queueMemo = null;
 // Per-isolate memory of recent requests by (hashed) address, for the submit cooldown.
 // Kept in memory rather than KV so a request costs one KV write, not two.
 const submitSeen = new Map();
@@ -86,7 +101,7 @@ export default {
             ok: true,
             service: 'aiu-dj-worker',
             version: VERSION,
-            endpoints: ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/account/reset', '/reset']
+            endpoints: ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/inbox/ingest', '/account/reset', '/reset']
               .concat(uploadsEnabled(env) ? ['/upload', '/uploads', '/audio?id='] : []),
             uploadsEnabled: uploadsEnabled(env),
             maxUploadBytes: uploadsEnabled(env) ? MAX_UPLOAD_BYTES : 0,
@@ -117,6 +132,8 @@ export default {
         case '/inbox':
         case '/inbox/ack':
           return await handleInbox(request, url, env);
+        case '/inbox/ingest':
+          return await handleIngest(request, url, env);
         case '/resolve':
           if (request.method !== 'GET') return json({ ok: false, error: 'method_not_allowed' }, 405);
           return await handleResolve(url, env);
@@ -155,6 +172,8 @@ function streamEnabled(env) {
 function origins(env) {
   return {
     suno: (env.TEST_SUNO_ORIGIN || 'https://suno.com').replace(/\/+$/, ''),
+    sunoApi: (env.TEST_SUNO_API_ORIGIN || 'https://studio-api.prod.suno.com').replace(/\/+$/, ''),
+    youtube: (env.TEST_YT_ORIGIN || 'https://www.youtube.com').replace(/\/+$/, ''),
     cdn: env.TEST_CDN_ORIGINS
       ? String(env.TEST_CDN_ORIGINS).split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean)
       : ['https://cdn1.suno.ai', 'https://cdn2.suno.ai']
@@ -225,8 +244,10 @@ function classifyInput(raw) {
   }
   if (!/(^|\.)suno\.(com|ai)$/.test(host)) return { error: 'not_suno' };
   if (/\/image_|\.(jpe?g|png|webp|gif|avif)$/i.test(path)) return { error: 'image_url' };
+  let m = path.match(new RegExp('^/playlist/(' + UUID_SRC + ')/?$', 'i'));
+  if (m) return { kind: 'playlist', uuid: m[1].toLowerCase() };
   if (/^\/playlists?\//i.test(path)) return { error: 'playlist' };
-  let m = path.match(/^\/s\/([A-Za-z0-9_-]{4,32})\/?$/);
+  m = path.match(/^\/s\/([A-Za-z0-9_-]{4,32})\/?$/);
   if (m) return { kind: 'short', code: m[1] };
   m = path.match(SONG_PATH);
   if (m) return { kind: 'song', uuid: m[1].toLowerCase() };
@@ -398,6 +419,102 @@ function audioMagic(bytes) {
   return false;
 }
 
+// ---------- lyrics ----------
+
+// Plain multi-line text: line breaks kept, no control characters or direction-override tricks,
+// at most MAX_LYRICS characters. Returns null when nothing readable is left.
+function cleanLyrics(raw) {
+  if (typeof raw !== 'string') return null;
+  const chars = Array.from(raw.replace(/\r\n?/g, '\n')).map((ch) => {
+    const c = ch.codePointAt(0);
+    const bad = (c < 32 && c !== 10) || c === 127 || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+    return bad ? ' ' : ch;
+  });
+  const text = chars.join('').split('\n').map((line) => line.replace(/ {2,}/g, ' ').trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!text) return null;
+  return Array.from(text).slice(0, MAX_LYRICS).join('').trim() || null;
+}
+
+// One level of JS-string unescaping: Next.js flight payloads carry the clip JSON inside a string.
+function unescapeOnce(text) {
+  return text.replace(/\\(u[0-9a-fA-F]{4}|[^])/g, (whole, c) => {
+    if (c.length === 5) return String.fromCharCode(parseInt(c.slice(1), 16));
+    return c === 'n' ? '\n' : c === 'r' ? '\r' : c === 't' ? '\t' : c;
+  });
+}
+
+// The JSON string literal that starts at text[start] === '"', decoded; null if it is not one.
+function jsonStringAt(text, start) {
+  let i = start + 1;
+  const end = Math.min(text.length, start + 400000);
+  for (; i < end; i++) {
+    const ch = text[i];
+    if (ch === '\\') i++;
+    else if (ch === '"') break;
+    else if (ch === '\n' || ch === '\r') return null;
+  }
+  if (i >= end) return null;
+  try {
+    const v = JSON.parse(text.slice(start, i + 1));
+    return typeof v === 'string' ? v : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Lyrics for this song from a Suno song/embed page. Suno keeps them in the clip's JSON as
+// "prompt" (older payloads: "lyrics"), either as plain JSON (__NEXT_DATA__) or once-escaped inside
+// a flight payload. Only a value that sits next to this song's own id is accepted, so another
+// song's lyrics on the same page are never returned.
+function findLyrics(html, uuid) {
+  const id = String(uuid || '').toLowerCase();
+  if (!id || typeof html !== 'string') return null;
+  const KEY = /"(lyrics|prompt)"\s*:\s*"/g;
+  const WINDOW = 24000;
+  for (const text of [html, unescapeOnce(html)]) {
+    const lower = text.toLowerCase();
+    const anchors = [];
+    const own = '"id":"' + id + '"';
+    for (let at = lower.indexOf(own); at !== -1 && anchors.length < 20; at = lower.indexOf(own, at + own.length)) anchors.push(at);
+    const strict = anchors.length > 0;
+    if (!strict) {
+      for (let at = lower.indexOf(id); at !== -1 && anchors.length < 20; at = lower.indexOf(id, at + id.length)) anchors.push(at);
+    }
+    for (const at of anchors) {
+      const chunk = text.slice(at, at + WINDOW);
+      // Stop at the next clip object so a neighbour's lyrics are not picked up.
+      const nextClip = chunk.slice(own.length).search(/"id"\s*:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/);
+      const scope = nextClip === -1 ? chunk : chunk.slice(0, own.length + nextClip);
+      KEY.lastIndex = 0;
+      let m;
+      while ((m = KEY.exec(scope))) {
+        // The key must sit inside this clip; the text itself may run past the window.
+        const value = cleanLyrics(jsonStringAt(text, at + m.index + m[0].length - 1));
+        if (value) return value;
+      }
+    }
+    // Some payloads put the metadata before the id: look just behind the song's own id as well,
+    // no further back than the previous clip's id.
+    if (strict) {
+      const CLIP_ID = /"id"\s*:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/g;
+      for (const at of anchors) {
+        // Lyrics can be long, so look further back here than the forward window.
+        let scope = text.slice(Math.max(0, at - 4 * WINDOW), at);
+        let cut = -1;
+        let m;
+        CLIP_ID.lastIndex = 0;
+        while ((m = CLIP_ID.exec(scope))) cut = m.index;
+        if (cut !== -1) scope = scope.slice(cut);
+        let found = null;
+        KEY.lastIndex = 0;
+        while ((m = KEY.exec(scope))) found = cleanLyrics(jsonStringAt(scope, m.index + m[0].length - 1)) || found;
+        if (found) return found;
+      }
+    }
+  }
+  return null;
+}
+
 function parseSongPage(html, uuid) {
   const head = headOf(html);
   const ogTitle = metaContent(head, 'og:title');
@@ -423,7 +540,8 @@ function parseSongPage(html, uuid) {
     artist: artist || null,
     coverUrl: /^https:\/\//.test(ogImage) ? ogImage : null,
     audioUrl: extractAudioUrl(html, uuid),
-    durationSeconds: findDuration(html, uuid, head)
+    durationSeconds: findDuration(html, uuid, head),
+    lyrics: findLyrics(html, uuid)
   };
 }
 
@@ -459,7 +577,8 @@ async function followShortLink(code, env) {
 
 async function handleResolve(url, env) {
   const input = url.searchParams.get('url') || url.searchParams.get('id') || '';
-  const r = await resolveSong(input, env, url.origin);
+  const c = classifyInput(input);
+  const r = c.kind === 'playlist' ? await resolvePlaylist(c.uuid, env) : await resolveSong(input, env, url.origin);
   return json(r.body, r.status);
 }
 
@@ -467,6 +586,8 @@ async function handleResolve(url, env) {
 async function resolveSong(input, env, selfOrigin) {
   const c = classifyInput(input);
   if (c.error) return { status: 400, body: { ok: false, error: c.error } };
+  // One song only here: /submit and /inbox/ingest must never take a whole playlist.
+  if (c.kind === 'playlist') return { status: 400, body: { ok: false, error: 'playlist' } };
 
   const memoKey = c.kind + ':' + (c.uuid || c.code);
   const hit = resolveMemo.get(memoKey);
@@ -511,13 +632,14 @@ async function resolveSong(input, env, selfOrigin) {
   }
   if (!pages.length) metaStatus = 'upstream_' + (upstreamStatus || 'error');
 
-  let meta = { title: null, artist: null, coverUrl: null, audioUrl: null, durationSeconds: null };
+  let meta = { title: null, artist: null, coverUrl: null, audioUrl: null, durationSeconds: null, lyrics: null };
   for (const page of pages) {
     const parsed = parseSongPage(page, uuid);
     if (!meta.title && parsed.title) meta.title = parsed.title;
     if (!meta.artist && parsed.artist) meta.artist = parsed.artist;
     if (!meta.coverUrl && parsed.coverUrl) meta.coverUrl = parsed.coverUrl;
     if (!meta.durationSeconds && parsed.durationSeconds) meta.durationSeconds = parsed.durationSeconds;
+    if (!meta.lyrics && parsed.lyrics) meta.lyrics = parsed.lyrics;
     if (parsed.audioUrl && (!meta.audioUrl || audioScore(parsed.audioUrl) > audioScore(meta.audioUrl))) meta.audioUrl = parsed.audioUrl;
   }
 
@@ -535,6 +657,8 @@ async function resolveSong(input, env, selfOrigin) {
     streamProxyUrl: streamEnabled(env) ? self + '/stream?id=' + uuid : null,
     coverUrl: meta.coverUrl,
     durationSeconds: meta.durationSeconds,
+    // For the host deck's stage only. The deck never sends lyrics back and /queue drops them.
+    lyrics: meta.lyrics,
     metaStatus: metaStatus
   };
   if (metaStatus === 'ok') {
@@ -542,6 +666,179 @@ async function resolveSong(input, env, selfOrigin) {
     resolveMemo.set(memoKey, { at: Date.now(), body: body });
   }
   return { status: 200, body: body };
+}
+
+// ---------- public Suno playlists ----------
+
+function httpsOrNull(u) {
+  return typeof u === 'string' && /^https:\/\//.test(u) ? u.slice(0, 600) : null;
+}
+
+// One song of a playlist, from Suno's clip JSON. Null when it is not a usable public song.
+function playlistTrack(clip) {
+  if (!clip || typeof clip !== 'object' || typeof clip.id !== 'string' || !UUID_FULL.test(clip.id)) return null;
+  if (clip.is_trashed === true || clip.is_public === false) return null;
+  const meta = clip.metadata && typeof clip.metadata === 'object' ? clip.metadata : {};
+  const dur = Number(meta.duration);
+  const id = clip.id.toLowerCase();
+  return {
+    songUuid: id,
+    originalUrl: 'https://suno.com/song/' + id,
+    title: cleanText(clip.title, 200) || null,
+    artist: cleanText(clip.display_name || clip.handle, MAX_NAME) || null,
+    coverUrl: httpsOrNull(clip.image_large_url) || httpsOrNull(clip.image_url),
+    durationSeconds: dur > 1 && dur < 7200 ? Math.round(dur * 100) / 100 : null,
+    lyrics: cleanLyrics(meta.prompt)
+  };
+}
+
+// Suno's public playlist API first (it carries titles, lengths and lyrics), then the playlist page
+// itself as a fallback that only yields song ids.
+async function resolvePlaylist(uuid, env) {
+  const memoKey = 'playlist:' + uuid;
+  const hit = resolveMemo.get(memoKey);
+  if (hit && Date.now() - hit.at < PLAYLIST_TTL_MS) return { status: 200, body: Object.assign({}, hit.body, { cached: true }) };
+
+  const { suno, sunoApi } = origins(env);
+  const tracks = [];
+  const seen = new Set();
+  let title = null;
+  let total = null;
+  let source = null;
+  let upstreamStatus = null;
+  const add = (t) => {
+    if (!t || seen.has(t.songUuid) || tracks.length >= MAX_PLAYLIST_TRACKS) return;
+    seen.add(t.songUuid);
+    tracks.push(t);
+  };
+
+  for (let page = 1; page <= 3 && tracks.length < MAX_PLAYLIST_TRACKS; page++) {
+    let data = null;
+    try {
+      const res = await fetch(sunoApi + '/api/playlist/' + uuid + '/?page=' + page, {
+        redirect: 'manual',
+        headers: { 'User-Agent': PAGE_UA, Accept: 'application/json', Referer: 'https://suno.com/', Origin: 'https://suno.com' }
+      });
+      if (!res.ok) {
+        upstreamStatus = res.status;
+        if (res.body) {
+          try { await res.body.cancel(); } catch (err) { /* ignore */ }
+        }
+        break;
+      }
+      data = JSON.parse(await readCapped(res, MAX_JSON_BYTES));
+    } catch (err) {
+      upstreamStatus = upstreamStatus || 'error';
+      break;
+    }
+    if (!data || typeof data !== 'object') break;
+    source = 'api';
+    if (!title) title = cleanText(data.name || data.title, 200) || null;
+    if (typeof data.num_total_results === 'number') total = data.num_total_results;
+    const rows = Array.isArray(data.playlist_clips) ? data.playlist_clips : Array.isArray(data.clips) ? data.clips : Array.isArray(data.songs) ? data.songs : [];
+    const before = seen.size;
+    for (const row of rows) add(playlistTrack(row && row.clip ? row.clip : row));
+    if (!rows.length || seen.size === before || (total !== null && seen.size >= total)) break;
+  }
+
+  if (!tracks.length) {
+    try {
+      const res = await fetchHtml(suno + '/playlist/' + uuid);
+      if (res.ok) {
+        const html = normalizeForIds(await readCapped(res, MAX_HTML_BYTES));
+        const head = headOf(html);
+        if (!title) title = cleanTitle(metaContent(head, 'og:title')) || null;
+        // Song ids only where the page ties them to a song: a /song/ link or a song's own CDN file.
+        const re = new RegExp('(?:/song/|cdn[12]\\.suno\\.ai/(?:image_(?:large_)?)?)(' + UUID_SRC + ')', 'gi');
+        let m;
+        while ((m = re.exec(html))) {
+          const id = m[1].toLowerCase();
+          if (id !== uuid) add({ songUuid: id, originalUrl: 'https://suno.com/song/' + id, title: null, artist: null, coverUrl: null, durationSeconds: null, lyrics: null });
+        }
+        if (tracks.length) source = 'html';
+      } else {
+        upstreamStatus = upstreamStatus || res.status;
+        if (res.body) {
+          try { await res.body.cancel(); } catch (err) { /* ignore */ }
+        }
+      }
+    } catch (err) {
+      upstreamStatus = upstreamStatus || 'error';
+    }
+  }
+
+  if (!tracks.length) {
+    const blocked = upstreamStatus === 401 || upstreamStatus === 403 || upstreamStatus === 429;
+    return {
+      status: blocked ? 502 : 404,
+      body: { ok: false, error: blocked ? 'upstream_blocked' : source ? 'playlist_empty' : 'playlist_not_found', upstreamStatus: upstreamStatus }
+    };
+  }
+  const body = {
+    ok: true,
+    kind: 'playlist',
+    playlistId: uuid,
+    title: title,
+    originalUrl: 'https://suno.com/playlist/' + uuid,
+    source: source,
+    total: total !== null ? total : tracks.length,
+    truncated: total !== null ? total > tracks.length : tracks.length >= MAX_PLAYLIST_TRACKS,
+    tracks: tracks
+  };
+  if (resolveMemo.size >= RESOLVE_CACHE_MAX) resolveMemo.delete(resolveMemo.keys().next().value);
+  resolveMemo.set(memoKey, { at: Date.now(), body: body });
+  return { status: 200, body: body };
+}
+
+// ---------- YouTube (inbox intake only; playback stays the deck's own iframe) ----------
+
+function youtubeIdFrom(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 2048) return null;
+  let u;
+  try {
+    u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+  } catch (err) {
+    return null;
+  }
+  const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
+  let id = null;
+  if (host === 'youtu.be') id = u.pathname.split('/')[1];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    const m = u.pathname.match(/^\/(?:shorts|embed|live)\/([^/?#]+)/);
+    id = m ? m[1] : u.pathname === '/watch' ? u.searchParams.get('v') : null;
+  }
+  return id && YT_VIDEO_ID.test(id) ? id : null;
+}
+
+// Title and channel from YouTube's public oEmbed. A failed lookup still yields a usable record.
+async function resolveYouTube(videoId, env) {
+  const watch = 'https://www.youtube.com/watch?v=' + videoId;
+  let title = null;
+  let artist = null;
+  try {
+    const res = await fetch(origins(env).youtube + '/oembed?format=json&url=' + encodeURIComponent(watch), { headers: { Accept: 'application/json' } });
+    if (res.ok) {
+      const data = JSON.parse(await readCapped(res, 100000));
+      title = cleanText(data && data.title, 200) || null;
+      artist = cleanText(data && data.author_name, MAX_NAME) || null;
+    } else if (res.body) {
+      try { await res.body.cancel(); } catch (err) { /* ignore */ }
+    }
+  } catch (err) {
+    // keep nulls
+  }
+  return {
+    ok: true,
+    songUuid: 'yt-' + videoId,
+    trackType: 'youtube',
+    youtubeId: videoId,
+    title: title,
+    artist: artist,
+    originalUrl: watch,
+    coverUrl: 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg',
+    durationSeconds: null
+  };
 }
 
 // ---------- /stream ----------
@@ -674,7 +971,8 @@ function cleanTrack(t) {
   if (!t || typeof t !== 'object') return null;
   const out = {};
   for (const [k, v] of Object.entries(t)) {
-    if (k.length > 40) continue;
+    // The queue is public. Lyrics stay on the host deck.
+    if (k.length > 40 || k === 'lyrics') continue;
     if (typeof v === 'string') out[k] = v.slice(0, k === 'audioUrl' ? 2000 : 600);
     else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
   }
@@ -685,8 +983,14 @@ async function handleQueue(request, env) {
   if (!env.AIU_QUEUE_KV) return json({ ok: false, error: 'kv_not_bound' }, 503);
 
   if (request.method === 'GET' || request.method === 'HEAD') {
-    const stored = await env.AIU_QUEUE_KV.get(QUEUE_KEY, 'json');
-    return json({ ok: true, data: stored ? stored.data : null, updatedAt: stored ? stored.updatedAt : 0 });
+    // Listeners poll this. The answer may be up to 10 s old: Cloudflare's edge cache serves it
+    // without running the Worker where [cache] is enabled, and this copy saves the KV read otherwise.
+    const now = Date.now();
+    if (!queueMemo || queueMemo.kv !== env.AIU_QUEUE_KV || now < queueMemo.at || now - queueMemo.at >= QUEUE_READ_TTL_MS) {
+      const stored = await env.AIU_QUEUE_KV.get(QUEUE_KEY, 'json');
+      queueMemo = { kv: env.AIU_QUEUE_KV, at: now, body: { ok: true, data: stored ? stored.data : null, updatedAt: stored ? stored.updatedAt : 0 } };
+    }
+    return json(queueMemo.body, 200, { 'Cache-Control': QUEUE_CACHE_CONTROL });
   }
 
   if (request.method !== 'POST' && request.method !== 'PUT') return json({ ok: false, error: 'method_not_allowed' }, 405);
@@ -727,6 +1031,7 @@ async function handleQueue(request, env) {
   } catch (err) {
     return json({ ok: false, error: 'kv_write_failed', detail: String((err && err.message) || err).slice(0, 200) }, 503);
   }
+  queueMemo = null;
   return json({ ok: true, updatedAt: updatedAt, tracks: clean.tracks.length });
 }
 
@@ -888,7 +1193,7 @@ async function handleSubmit(request, url, env) {
     submittedAt: now
   };
   try {
-    await env.AIU_QUEUE_KV.put(id, JSON.stringify(record), { expirationTtl: SUB_TTL_SECONDS });
+    await env.AIU_QUEUE_KV.put(id, JSON.stringify(record), { expirationTtl: SUB_TTL_SECONDS, metadata: { s: song.songUuid } });
   } catch (err) {
     return json({ ok: false, error: 'kv_write_failed' }, 503);
   }
@@ -945,6 +1250,97 @@ async function handleInbox(request, url, env) {
   const values = await Promise.all(list.keys.map((k) => env.AIU_QUEUE_KV.get(k.name, 'json').catch(() => null)));
   const items = values.filter((v) => v && typeof v.id === 'string').sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
   return json({ ok: true, items: items, withdrawn: withdrawn, marker: marker, more: !list.list_complete });
+}
+
+// POST /inbox/ingest (host) — the host's own intake, e.g. the Discord link catcher.
+// { items: [{ url, submittedBy, blurb, capturedAt }] } (or one such object). Suno song links and
+// YouTube links go straight into the inbox: no name/PIN, no cooldown, and it works while guest
+// requests are paused. A link already waiting, queued or playing is reported, not added twice.
+async function handleIngest(request, url, env) {
+  if (!env.AIU_QUEUE_KV) return json({ ok: false, error: 'kv_not_bound' }, 503);
+  const denied = await hostCheck(request, env);
+  if (denied) return denied;
+  if (request.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  const text = await request.text();
+  if (text.length > MAX_INGEST_BYTES) return json({ ok: false, error: 'too_large' }, 413);
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch (err) {
+    return json({ ok: false, error: 'invalid_json' }, 400);
+  }
+  const items = body && Array.isArray(body.items) ? body.items : body && typeof body === 'object' && typeof body.url === 'string' ? [body] : null;
+  if (!items || !items.length) return json({ ok: false, error: 'missing_items' }, 400);
+  if (items.length > MAX_INGEST_ITEMS) return json({ ok: false, error: 'too_many_items', max: MAX_INGEST_ITEMS }, 413);
+
+  // Songs already in the set or already waiting in the inbox (one KV read + one list, no per-item reads).
+  const taken = new Set();
+  const stored = await readQueue(env);
+  const q = stored ? stored.data : null;
+  for (const t of q && Array.isArray(q.tracks) ? q.tracks : []) {
+    if (t && (t.status === 'incoming' || t.status === 'queued' || t.status === 'playing')) taken.add(t.songUuid);
+  }
+  if (q && q.nowPlaying && q.nowPlaying.songUuid) taken.add(q.nowPlaying.songUuid);
+  const waiting = await env.AIU_QUEUE_KV.list({ prefix: SUB_PREFIX, limit: MAX_INBOX });
+  for (const k of waiting.keys) if (k.metadata && typeof k.metadata.s === 'string') taken.add(k.metadata.s);
+  let room = MAX_INBOX - waiting.keys.length;
+
+  const accepted = [];
+  const rejected = [];
+  const now = Date.now();
+  for (const item of items) {
+    const link = item && typeof item.url === 'string' ? item.url.trim() : '';
+    const no = (error, extra) => rejected.push(Object.assign({ url: link.slice(0, 300), error: error }, extra || {}));
+    if (!link) { no('missing_url'); continue; }
+    const videoId = youtubeIdFrom(link);
+    let song;
+    if (videoId) {
+      song = await resolveYouTube(videoId, env);
+    } else {
+      const r = await resolveSong(link, env, url.origin);
+      if (!r.body.ok) { no(r.body.error); continue; }
+      song = r.body;
+    }
+    if (taken.has(song.songUuid)) { no('already_in_queue', { title: song.title || null }); continue; }
+    if (room <= 0) { no('inbox_full'); continue; }
+    const id = SUB_PREFIX + (now + accepted.length).toString(36).padStart(9, '0') + ':' + randomTag(6);
+    const captured = Number(item.capturedAt);
+    const record = {
+      id: id,
+      songUuid: song.songUuid,
+      title: song.title,
+      artist: song.artist,
+      durationSeconds: song.durationSeconds,
+      coverUrl: song.coverUrl,
+      originalUrl: song.originalUrl,
+      submittedBy: cleanText(item.submittedBy, MAX_NAME) || 'Host intake',
+      blurb: cleanText(item.blurb, MAX_BLURB) || null,
+      submittedAt: now + accepted.length,
+      source: 'ingest'
+    };
+    if (videoId) {
+      record.trackType = 'youtube';
+      record.youtubeId = videoId;
+    }
+    if (captured > 0 && captured < 8640000000000000) record.capturedAt = Math.round(captured);
+    try {
+      await env.AIU_QUEUE_KV.put(id, JSON.stringify(record), { expirationTtl: SUB_TTL_SECONDS, metadata: { s: song.songUuid } });
+    } catch (err) {
+      no('kv_write_failed');
+      continue;
+    }
+    taken.add(song.songUuid);
+    room -= 1;
+    accepted.push({ id: id, songUuid: song.songUuid, title: song.title, artist: song.artist });
+  }
+  if (accepted.length) {
+    try {
+      await env.AIU_QUEUE_KV.put(INBOX_MARK, String(Date.now()));
+    } catch (err) {
+      // The marker only speeds up the deck's check; the deck also does a full check every few minutes.
+    }
+  }
+  return json({ ok: true, accepted: accepted, rejected: rejected });
 }
 
 // ---------- guest names + PINs ----------
@@ -1212,6 +1608,7 @@ async function handleReset(request, env) {
   };
   try {
     await env.AIU_QUEUE_KV.put(QUEUE_KEY, JSON.stringify({ data: empty, updatedAt: updatedAt, version: 1 }));
+    queueMemo = null;
   } catch (err) {
     return json({ ok: false, error: 'kv_write_failed' }, 503);
   }

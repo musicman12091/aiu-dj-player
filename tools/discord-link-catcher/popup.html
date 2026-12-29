@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AIU Discord Link Catcher</title>
+<style>
+  body { font: 13px/1.4 system-ui, sans-serif; width: 300px; margin: 0; padding: 12px; background: #14171e; color: #f5f5fa; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  p { margin: 6px 0; color: #b6bdcd; }
+  #state { color: #f5f5fa; font-weight: 600; }
+  button { font: inherit; font-weight: 650; padding: 8px 12px; border-radius: 5px; border: 1px solid #565c70; background: #292c38; color: #fff; cursor: pointer; }
+  button.primary { background: #b51e40; border-color: #f04968; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; margin: 10px 0; }
+  label { display: block; margin-top: 8px; color: #b6bdcd; font-size: 12px; }
+  input { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 2px; background: #0e1016; color: #f5f5fa; border: 1px solid #4a5061; border-radius: 4px; font: inherit; }
+  details { margin-top: 10px; border-top: 1px solid #323641; padding-top: 8px; }
+  summary { cursor: pointer; color: #b6bdcd; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #b39aff; outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <h1>AIU Discord Link Catcher</h1>
+  <p id="state" role="status">Checking this tab…</p>
+  <p id="hint"></p>
+  <div class="row">
+    <button id="arm" class="primary" disabled>Arm this channel</button>
+    <button id="disarm" disabled>Disarm</button>
+  </div>
+  <p id="stats"></p>
+  <details>
+    <summary>Optional: send to the Worker when no deck tab is open</summary>
+    <label>Worker URL<input id="workerUrl" type="url" placeholder="https://aiu-dj-worker.musicman12091.workers.dev"></label>
+    <label>Worker host key<input id="hostKey" type="password" autocomplete="off"></label>
+    <div class="row"><button id="save">Save</button><button id="forget">Forget key</button></div>
+    <p id="saved" role="status"></p>
+  </details>
+  <script src="popup.js"></script>
+</body>
+</html>

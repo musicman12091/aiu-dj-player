@@ -8,6 +8,12 @@ workers_dev = true
 binding = "AIU_QUEUE_KV"
 id = "d1e4316a4a454f0da817d7cc5efc64a4"
 
+# Workers Cache: lets Cloudflare answer GET /queue from its edge for the 10 s the Worker marks it
+# cacheable (Cache-Control: public, max-age=10), without running the Worker or reading KV.
+# Every other route answers no-store and is never cached. Needs Wrangler 4.69 or later.
+[cache]
+enabled = true
+
 [vars]
 # Off: cdn1.suno.ai/<uuid>.mp3 is CloudFront 403 MissingKey. Set "true" only if a clear file works again.
 STREAM_ENABLED = "false"
