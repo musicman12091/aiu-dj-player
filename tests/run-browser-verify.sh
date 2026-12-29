@@ -40,9 +40,15 @@ if node -e "require('playwright')" >/dev/null 2>&1; then
   PORT="$PORT" timeout "${LIMIT}s" node tests/verify-broadcast-v6.cjs 2>&1 | tee scratch/broadcast-v6.log
   V6_STATUS=${PIPESTATUS[0]}
   [ "$V6_STATUS" = "124" ] && echo "TIMEOUT: broadcast check exceeded ${LIMIT}s" | tee -a scratch/broadcast-v6.log
+  # The Discord link catcher, loaded as a real extension against a stand-in Discord page.
+  PORT="$PORT" timeout "${LIMIT}s" node tests/verify-discord-catcher.cjs 2>&1 | tee scratch/discord-catcher.log
+  EXT_STATUS=${PIPESTATUS[0]}
+  [ "$EXT_STATUS" = "124" ] && echo "TIMEOUT: catcher check exceeded ${LIMIT}s" | tee -a scratch/discord-catcher.log
 else
-  echo "SKIPPED v6 broadcast check: Playwright is not installed, so stage / playlist / inbox were NOT verified" | tee scratch/broadcast-v6.log
+  echo "SKIPPED v6 broadcast and Discord catcher checks: Playwright is not installed, so stage / playlist / inbox / extension were NOT verified" | tee scratch/broadcast-v6.log
   V6_STATUS=3
+  EXT_STATUS=3
 fi
 [ "$STATUS" != "0" ] && exit "$STATUS"
-exit "$V6_STATUS"
+[ "$V6_STATUS" != "0" ] && exit "$V6_STATUS"
+exit "$EXT_STATUS"

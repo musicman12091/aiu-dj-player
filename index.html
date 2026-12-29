@@ -1758,6 +1758,7 @@
             durationSeconds: typeof r.durationSeconds === 'number' && r.durationSeconds > 0 ? r.durationSeconds : null,
             coverUrl: typeof r.coverUrl === 'string' && /^https:\/\//.test(r.coverUrl) ? r.coverUrl : null,
             audioUrl: typeof r.audioUrl === 'string' && /^https:\/\//.test(r.audioUrl) && !/\/api\/forbidden/i.test(r.audioUrl) ? r.audioUrl : null,
+            lyrics: typeof r.lyrics === 'string' && r.lyrics.trim() ? r.lyrics.slice(0, 30000) : null,
             viaWorker: true
           };
           if (!needUuid && !out.title) {
@@ -1827,6 +1828,10 @@
         if (res.coverUrl && !track.hostCoverOverride) track.coverUrl = res.coverUrl;
         if (typeof res.audioUrl === 'string' && /^https:\/\//.test(res.audioUrl) && !/\/api\/forbidden/i.test(res.audioUrl)) {
           track.audioUrl = res.audioUrl;
+        }
+        // Lyrics found by the Worker fill the stage unless the host typed their own for this track.
+        if (typeof res.lyrics === 'string' && res.lyrics.trim() && track.hostLyricsOverride !== true) {
+          track.lyrics = res.lyrics.slice(0, 30000);
         }
       }
 
@@ -1941,7 +1946,7 @@
               metaTried: true
             };
             saveCache();
-            applyResolved(track, { title: res.title, author: res.author, durationSeconds: res.durationSeconds, coverUrl: res.coverUrl, audioUrl: res.audioUrl });
+            applyResolved(track, { title: res.title, author: res.author, durationSeconds: res.durationSeconds, coverUrl: res.coverUrl, audioUrl: res.audioUrl, lyrics: res.lyrics });
           }
           syncNowPlayingMeta(track);
           saveState();
@@ -3953,7 +3958,7 @@
         updateMediaSession();
         renderAutoRow();
         renderQueue();
-        v6Broadcast();v6Schedule();
+        v6ResetLocal();v6Broadcast();v6Schedule();
         const released = revoked ? ' (' + revoked + ' file link(s) released)' : '';
         setStatus('Reset: deck and history cleared on this PC' + released, 'info');
         return Promise.resolve({ local: true, remote: 'none' });
@@ -4003,7 +4008,7 @@
         updateMediaSession();
         renderAutoRow();
         renderQueue();
-        v6Broadcast();v6Schedule();
+        v6ResetLocal();v6Broadcast();v6Schedule();
         const released = revoked ? ' (' + revoked + ' file link(s) released)' : '';
         setStatus('Reset: deck and history cleared on this PC' + released, 'info');
         return Promise.resolve({ local: true, remote: 'none' });
@@ -4012,7 +4017,7 @@
       // v6 broadcast extensions: single authoritative host; stage is display-only.
       const B = window.AiuBroadcast;
       const stageChannel = B.channel();
-      const v6 = {ready:false, live:false, connecting:false, inbox:[], inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
+      const v6 = {ready:false, live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
       const $v6 = id => document.getElementById(id);
       function v6Clock() {
         if (!state.nowPlaying || !player.mode || player.embedEnded) return {seconds:0,running:false};
@@ -4029,10 +4034,27 @@
           v6.lyricTrack=id;v6.offset=0;$v6('v6Offset').value='0';
           $v6('v6Title').value=row?.title||'';$v6('v6Artist').value=row?.artist||'';
           $v6('v6Cover').value=row?.coverUrl||'';$v6('v6Lyrics').value=row?.lyrics||'';
+          v6.lyricsEdited=false;v6.lyricsShown=row?.lyrics||'';
+        } else if(!v6.lyricsEdited && (row?.lyrics||'')!==v6.lyricsShown) {
+          // Lyrics arrived from the Worker after the track loaded: show them unless the host is typing.
+          v6.lyricsShown=row?.lyrics||'';$v6('v6Lyrics').value=v6.lyricsShown;
         }
+        v6EnsureLyrics(row);
+        v6EnsureLyrics(state.preCue && findTrack(state.preCue.id));
         const s=B.snapshot(state,v6Clock(),{text:row?.lyrics||'',pace:Math.max(0,Math.min(100,v6.pace)),offset:Math.max(-600,Math.min(600,v6.offset))});
         if(stageChannel) stageChannel.postMessage(s);
         lsSet(B.KEY,JSON.stringify(s));
+      }
+      // Rows that never went through a fresh lookup (playlist seeds, inbox items, cached titles) get
+      // one lyrics request when they are cued or playing. The Worker answers repeats from memory.
+      function v6EnsureLyrics(row) {
+        if (!row || row.lyrics || row.lyricsTried || row.hostLyricsOverride === true) return;
+        if (trackTypeOf(row) !== 'suno' || !UUID_RE_FULL.test(row.songUuid || '') || !workerBase()) return;
+        row.lyricsTried = true;
+        B.request(workerBase(), '/resolve?url=' + encodeURIComponent('https://suno.com/song/' + row.songUuid)).then(d => {
+          if (findTrack(row.id) !== row || row.hostLyricsOverride === true || row.lyrics) return;
+          if (typeof d.lyrics === 'string' && d.lyrics.trim()) { row.lyrics = d.lyrics.slice(0, 30000); saveState(); v6Broadcast(); }
+        }).catch(() => {});
       }
       function v6QueueBody(){return B.workerPayload(state)}
       async function v6Publish() {
@@ -4047,35 +4069,198 @@
       }
       function v6Schedule(){if(!v6.ready||!v6.live)return;clearTimeout(v6.publishTimer);v6.publishTimer=setTimeout(v6Publish,6000);}
       function v6Link(){const u=new URL('playlist.html',location.href);if(workerBase()!==B.DEFAULT_WORKER)u.searchParams.set('worker',workerBase());return u.href;}
-      function v6InboxRender(){
-        const target=$v6('v6InboxList');target.replaceChildren();
-        if(!v6.inbox.length){const p=document.createElement('p');p.textContent='No pending submissions';target.append(p);}
-        for(const item of v6.inbox){const card=document.createElement('div');card.className='v6-inbox-row';const title=document.createElement('strong');title.textContent=item.title||'Untitled'; const detail=document.createElement('small');detail.textContent=(item.artist||'')+' · '+(item.submittedBy||'Guest'); const actions=document.createElement('div');actions.className='v6-actions';
-          for(const [action,label] of [['approve','Approve'],['next','Play Next'],['reject','Reject']]){const btn=document.createElement('button');btn.type='button';btn.className='broadcast-button';btn.textContent=label;btn.onclick=()=>v6InboxAction(item,action);btn.disabled=v6.busy;actions.append(btn);}
-          card.append(title,detail,actions);target.append(card);}
+      // Bot Inbox rows: Worker requests (guests and host-key intake) and local Discord captures.
+      // A capture whose song is already waiting in the Worker inbox is not listed twice.
+      function v6InboxItems() {
+        const waiting = new Set(v6.inbox.map(x => x.songUuid));
+        return [...v6.inbox, ...v6.captures.filter(c => !waiting.has(c.songUuid))];
       }
-      async function v6InboxAction(item,action) {
-        if(v6.busy||!v6.live)return;
-        v6.busy=true;v6InboxRender();
-        try{
-          if(action!=='reject'){
-            if(!UUID_RE_FULL.test(item.songUuid||''))throw Error('Invalid submission song ID');
-            let row=state.tracks.find(t=>t.id===item.id);
-            if(!row&&findActiveDuplicate(item.songUuid))throw Error('Song already queued or playing; reject duplicate manually.');
-            if(!row){
-              if(activeCount()>=MAX_QUEUE_TRACKS)throw Error('Queue full');
-              row=sanitizeTrack({...item,status:'queued',titled:!!item.title,trackType:'suno'},state.nowPlaying?.id);
-              if(!row)throw Error('Invalid track');row.subId=item.id;state.tracks.push(row);
-            }
-            if(row&&action==='next')swapToUpNext(row.id);
-            saveState();renderQueue();
-            if(!await v6Publish())throw Error('Queue not saved. Submission retained; retry.');
+      function v6InboxRender() {
+        const target = $v6('v6InboxList');
+        target.replaceChildren();
+        const items = v6InboxItems();
+        if (!items.length) {
+          const p = document.createElement('p');
+          p.textContent = 'No pending submissions';
+          target.append(p);
+        }
+        for (const item of items) {
+          const card = document.createElement('div');
+          card.className = 'v6-inbox-row';
+          const title = document.createElement('strong');
+          title.textContent = item.title || (YT_ID_RE.test(item.songUuid || '') ? 'YouTube · ' + item.songUuid.slice(3) : 'Untitled');
+          const detail = document.createElement('small');
+          detail.textContent = [item.artist, item.submittedBy || 'Guest', item.local ? 'Discord · this PC only' : null].filter(Boolean).join(' · ');
+          card.append(title, detail);
+          if (item.blurb) {
+            const note = document.createElement('small');
+            note.textContent = '“' + item.blurb + '”';
+            card.append(note);
           }
-          await B.request(workerBase(),'/inbox/ack',hostKey(),{ids:[item.id],withdrawn:[]});
-          v6.inbox=v6.inbox.filter(x=>x.id!==item.id);
-          $v6('v6InboxStatus').textContent=action==='reject'?'Rejected':'Accepted into set';
-        }catch(e){$v6('v6InboxStatus').textContent=e.message;}finally{v6.busy=false;v6InboxRender();}
+          const actions = document.createElement('div');
+          actions.className = 'v6-actions';
+          for (const [action, label] of [['approve', 'Approve'], ['next', 'Play Next'], ['reject', 'Reject']]) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'broadcast-button';
+            btn.textContent = label;
+            btn.onclick = () => v6InboxAction(item, action);
+            btn.disabled = v6.busy;
+            actions.append(btn);
+          }
+          card.append(actions);
+          target.append(card);
+        }
       }
+
+      // One Suno or YouTube link -> a queued row, the same way the paste box builds it.
+      // `seed` carries what is already known (playlist expansion, inbox item) so no lookup is needed for it.
+      function v6AddLink(link, seed) {
+        const parsed = parseAllSunoSubmissions(String(link || ''));
+        if (parsed.items.length !== 1) throw Error('Not a single Suno or YouTube song link');
+        const item = parsed.items[0];
+        seed = seed || {};
+        const dup = findActiveDuplicate(item.songUuid);
+        if (dup) throw Error('Already ' + whereIs(dup) + ': ' + dup.title);
+        if (activeCount() >= MAX_QUEUE_TRACKS) throw Error('Queue full');
+        const yt = item.kind === 'youtube';
+        const title = typeof seed.title === 'string' && seed.title.trim() ? decodeEntities(seed.title).slice(0, 600) : '';
+        const row = {
+          id: typeof seed.id === 'string' && seed.id ? seed.id : newTrackId(),
+          songUuid: item.songUuid,
+          trackType: yt ? 'youtube' : 'suno',
+          source: yt ? 'youtube' : 'suno',
+          title: title || (yt ? 'YouTube · ' + item.youtubeId : placeholderTitle(item.songUuid)),
+          artist: (typeof seed.artist === 'string' && seed.artist.trim() ? seed.artist : yt ? 'YouTube' : DEFAULT_ARTIST).slice(0, 600),
+          originalUrl: item.originalUrl,
+          status: 'queued',
+          resolving: false
+        };
+        if (yt) { row.youtubeId = item.youtubeId; row.titled = true; }
+        else if (title) row.titled = true;
+        if (validDuration(seed.durationSeconds)) row.durationSeconds = seed.durationSeconds;
+        if (B.url(seed.coverUrl)) row.coverUrl = B.url(seed.coverUrl);
+        if (typeof seed.lyrics === 'string' && seed.lyrics.trim()) row.lyrics = seed.lyrics.slice(0, 30000);
+        if (seed.submittedBy) row.submittedBy = shortText(seed.submittedBy, MAX_NAME);
+        if (seed.blurb) row.blurb = shortText(seed.blurb, MAX_BLURB);
+        if (typeof seed.owner === 'string' && seed.owner) row.owner = seed.owner.toLowerCase().slice(0, MAX_NAME);
+        if (typeof seed.subId === 'string' && seed.subId.startsWith('sub:')) row.subId = seed.subId;
+        state.tracks = state.tracks.filter(t => !(t.status === 'failed' && sameSong(t, item.songUuid)));
+        state.tracks.push(row);
+        return row;
+      }
+      // Fill in whatever a fresh row still lacks, in the background.
+      function v6Lookup(row) {
+        if (row.trackType === 'youtube') { if (row.title === 'YouTube · ' + row.youtubeId) fetchYouTubeTitle(row); }
+        else if (isShortId(row.songUuid)) resolveShortTrack(row, 'bg');
+        else fetchTitle(row, 'bg');
+      }
+
+      async function v6InboxAction(item, action) {
+        if (v6.busy || (!item.local && !v6.live)) return;
+        v6.busy = true;
+        v6InboxRender();
+        try {
+          let row = null;
+          if (action !== 'reject') {
+            const isYt = YT_ID_RE.test(item.songUuid || '');
+            if (!isYt && !UUID_RE_FULL.test(item.songUuid || '') && !SHORT_ID_RE.test(item.songUuid || '')) throw Error('Invalid submission song ID');
+            row = item.local ? null : state.tracks.find(t => t.id === item.id);
+            if (!row) {
+              const link = item.originalUrl || (isYt ? 'https://www.youtube.com/watch?v=' + item.songUuid.slice(3) : 'https://suno.com/song/' + item.songUuid);
+              row = v6AddLink(link, item.local ? Object.assign({}, item, { id: null }) : Object.assign({}, item, { subId: item.id }));
+            }
+            if (action === 'next') swapToUpNext(row.id);
+            saveState();
+            renderQueue();
+            v6Lookup(row);
+          }
+          if (item.local) {
+            v6.captures = v6.captures.filter(x => x.id !== item.id);
+            v6SaveCaptures();
+          } else {
+            if (row && !await v6Publish()) throw Error('Queue not saved. Submission retained; retry.');
+            await B.request(workerBase(), '/inbox/ack', hostKey(), { ids: [item.id], withdrawn: [] });
+            v6.inbox = v6.inbox.filter(x => x.id !== item.id);
+          }
+          $v6('v6InboxStatus').textContent = action === 'reject' ? 'Rejected' : 'Accepted into set';
+        } catch (e) {
+          $v6('v6InboxStatus').textContent = e.message;
+        } finally {
+          v6.busy = false;
+          v6InboxRender();
+        }
+      }
+
+      // ---- Discord link catcher intake (tools/discord-link-catcher). The extension's deck script
+      // posts { type: 'AIU_DISCORD_CAPTURE', url, submittedBy, blurb, capturedAt } to this window.
+      // Captures stay on this PC: nothing is sent to the Worker until the host approves a row and
+      // the deck is publishing.
+      const CAPTURES_KEY = 'aiu_discord_captures_v1';
+      const MAX_CAPTURES = 100;
+      function v6SaveCaptures() { lsSet(CAPTURES_KEY, v6.captures.length ? JSON.stringify(v6.captures) : null); }
+      function v6LoadCaptures() {
+        try {
+          const list = JSON.parse(lsGet(CAPTURES_KEY) || '[]');
+          v6.captures = (Array.isArray(list) ? list : []).map(v6CleanCapture).filter(Boolean).slice(-MAX_CAPTURES);
+        } catch (err) {
+          v6.captures = [];
+        }
+      }
+      // One plain line: no control characters or text-direction overrides (names and message text
+      // come from other people), collapsed spaces, cut to `max` characters.
+      function v6Plain(value, max) {
+        const flat = Array.from(String(value || '')).map(ch => {
+          const c = ch.codePointAt(0);
+          return c < 32 || c === 127 || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ? ' ' : ch;
+        }).join('').replace(/\s+/g, ' ').trim();
+        return Array.from(flat).slice(0, max).join('').trim();
+      }
+      function v6CleanCapture(d) {
+        if (!d || typeof d !== 'object' || typeof d.url !== 'string' || d.url.length > 2048) return null;
+        const parsed = parseAllSunoSubmissions(d.url);
+        if (parsed.items.length !== 1) return null;
+        const item = parsed.items[0];
+        const at = Number(d.capturedAt);
+        return {
+          id: typeof d.id === 'string' && /^cap:[a-z0-9_-]{4,40}$/i.test(d.id) ? d.id : 'cap:' + newTrackId().replace(/[^a-z0-9_-]/gi, ''),
+          local: true,
+          url: item.originalUrl,
+          originalUrl: item.originalUrl,
+          songUuid: item.songUuid,
+          title: item.kind === 'youtube' ? 'YouTube · ' + item.youtubeId : isShortId(item.songUuid) ? 'Suno link · ' + item.songUuid.slice(6) : 'Suno song · ' + item.songUuid.slice(0, 8),
+          submittedBy: v6Plain(d.submittedBy, MAX_NAME) || 'Discord',
+          blurb: v6Plain(d.blurb, MAX_BLURB) || null,
+          capturedAt: at > 0 && Number.isFinite(at) ? Math.round(at) : Date.now()
+        };
+      }
+      function v6Capture(data) {
+        const cap = v6CleanCapture(data);
+        if (!cap) return false;
+        if (v6.captures.some(c => c.songUuid === cap.songUuid) || v6.inbox.some(i => i.songUuid === cap.songUuid) || findActiveDuplicate(cap.songUuid)) return false;
+        v6.captures.push(cap);
+        if (v6.captures.length > MAX_CAPTURES) v6.captures.shift();
+        v6SaveCaptures();
+        v6InboxRender();
+        $v6('v6InboxStatus').textContent = 'Discord: new link from ' + cap.submittedBy;
+        if ($v6('v6AutoApprove').checked) v6InboxAction(cap, 'approve');
+        return true;
+      }
+      // Deck Reset also clears captures that were never approved.
+      function v6ResetLocal() {
+        v6.captures = [];
+        v6SaveCaptures();
+        v6.lyricsEdited = false;
+        v6InboxRender();
+      }
+      function v6OnWindowMessage(e) {
+        // Only this window's own scripts (the extension's deck script runs here) on this exact origin.
+        if (e.source !== window || e.origin !== location.origin) return;
+        const d = e.data;
+        if (!d || typeof d !== 'object' || d.type !== 'AIU_DISCORD_CAPTURE') return;
+        v6Capture(d);
+      }
+
       // Inbox polls pass ?since=<marker>, so the Worker skips its KV listing when nothing new has
       // arrived. Every 15th poll (about five minutes) and the Refresh button do a full check.
       async function v6PollInbox(full) {
@@ -4124,6 +4309,7 @@
         if (btn.disabled) return;
         const rest = lines.filter(l => l.trim() && !V6_PLAYLIST_RE.test(l.trim()));
         const failed = [];
+        let added = 0, skipped = 0, why = '';
         btn.disabled = true;
         input.readOnly = true;
         try {
@@ -4133,13 +4319,22 @@
               const d = await B.request(workerBase(), '/resolve?url=' + encodeURIComponent(link));
               const tracks = d.tracks || d.songs;
               if (!Array.isArray(tracks) || !tracks.length) throw Error('no tracks returned');
-              const urls = tracks
-                .map(t => typeof t === 'string' ? t : t.originalUrl || t.url || (B.uuid.test(t.songUuid || '') ? 'https://suno.com/song/' + t.songUuid : ''))
-                .filter(x => parseAllSunoSubmissions(x).items.length);
-              if (!urls.length) throw Error('no valid song links returned');
-              rest.push(...urls);
+              // The Worker already knows each song's title, length, cover and lyrics: build the rows
+              // from that instead of one more lookup per song. Anything missing is filled in later.
+              const rows = [];
+              for (const t of tracks) {
+                const url = typeof t === 'string' ? t : t.originalUrl || t.url || (B.uuid.test(t.songUuid || '') ? 'https://suno.com/song/' + t.songUuid : '');
+                try { rows.push(v6AddLink(url, typeof t === 'object' && t ? { title: t.title, artist: t.artist, coverUrl: t.coverUrl, durationSeconds: t.durationSeconds, lyrics: t.lyrics } : null)); }
+                catch (e) { skipped += 1; }
+              }
+              if (!rows.length && !skipped) throw Error('no valid song links returned');
+              added += rows.length;
+              saveState();
+              renderQueue();
+              rows.forEach(v6Lookup);
             } catch (e) {
               failed.push(link);
+              why = e.message;
             }
           }
         } finally {
@@ -4148,10 +4343,14 @@
         }
         input.value = rest.join('\n');
         if (rest.length) handleFetchAndSubmit();
-        if (failed.length) {
-          // handleFetchAndSubmit clears the box on success; anything it could not use is still there.
-          input.value = [input.value.trim(), ...failed].filter(Boolean).join('\n');
-          setStatus('Playlist links are not supported by the Worker yet — kept ' + failed.length + ' for later; paste individual song links', 'warn');
+        // handleFetchAndSubmit clears the box on success; anything it could not use is still there.
+        if (failed.length) input.value = [input.value.trim(), ...failed].filter(Boolean).join('\n');
+        if (added || skipped || failed.length) {
+          setStatus([
+            added ? 'Added ' + added + ' track(s) from playlist' : '',
+            skipped ? skipped + ' already in the set or not playable' : '',
+            failed.length ? 'kept ' + failed.length + ' playlist link(s): ' + why : ''
+          ].filter(Boolean).join(' · '), failed.length ? 'warn' : 'info');
         }
       }
 
@@ -4272,7 +4471,14 @@
         row.title = title;
         row.artist = artist;
         row.coverUrl = cover || null;
-        row.lyrics = $v6('v6Lyrics').value.slice(0, 30000);
+        // The Lyrics box only overwrites the track when the host actually typed in it. Otherwise
+        // lyrics that are still arriving from the Worker would be wiped by an Apply for the title.
+        if (v6.lyricsEdited) {
+          row.lyrics = $v6('v6Lyrics').value.slice(0, 30000);
+          row.hostLyricsOverride = true;
+        }
+        v6.lyricsEdited = false;
+        v6.lyricsShown = row.lyrics || '';
         row.hostOverride = true;
         row.hostCoverOverride = true;
         syncNowPlayingMeta(row);
@@ -4322,7 +4528,11 @@
         for (const [id, k] of [['v6Pace', 'pace'], ['v6Offset', 'offset']]) {
           $v6(id).addEventListener('input', () => { v6[k] = Number($v6(id).value) || 0; v6Broadcast(); });
         }
+        $v6('v6Lyrics').addEventListener('input', () => { v6.lyricsEdited = true; });
         $v6('btnStopBroadcast').onclick = v6Stop;
+        v6LoadCaptures();
+        v6InboxRender();
+        window.addEventListener('message', v6OnWindowMessage);
         setInterval(v6Broadcast, 1000);
         setInterval(v6PollInbox, 20000);
         setInterval(() => { if (v6.live) v6Schedule(); }, 30000);

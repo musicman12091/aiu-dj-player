@@ -40,7 +40,8 @@ test('listener view is built from one /queue body: now playing, pre-cue first, f
  assert.equal(view.nowPlaying.id,'a');assert.deepEqual(view.upNext.map(t=>t.id),['d','c','b']);
  assert.equal(view.played.length,25);assert.deepEqual(view.played.slice(0,2).map(t=>t.id),['p24','p23']);
  for(const empty of [null,undefined,{},{tracks:'x'},{tracks:[null,{id:1}],nowPlaying:{}}]){const v=B.publicView(empty);assert.equal(v.nowPlaying,null);assert.deepEqual(v.upNext,[]);assert.deepEqual(v.played,[]);}
- const js=readFileSync(new URL('../playlist.js',import.meta.url),'utf8');assert.equal(js.match(/B\.request\(/g).length,1);assert.match(js,/'\/queue'/);assert.match(js,/document\.hidden/);
+ const js=readFileSync(new URL('../playlist.js',import.meta.url),'utf8');assert.equal(js.match(/B\.request\(/g).length,1);assert.match(js,/B\.request\(B\.workerBase\(\), '\/queue', '', undefined, true\)/);
+ assert.match(readFileSync(new URL('../broadcast-v6.js',import.meta.url),'utf8'),/cache:shared&&body===undefined&&!key\?'default':'no-store'/,'only the keyless public poll may be served from cache');assert.match(js,/document\.hidden/);
 });
 test('host deck carries no stage-overlay remnants and the v6 stylesheet does not restyle the deck theme',()=>{
  const f=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8');
@@ -62,9 +63,9 @@ test('stage 16:9 view has no host controls or playback and service worker assets
  for(const file of ['broadcast-v6.js','stage.js','playlist.js','sw.js'])new vm.Script(f(file));
 });
 test('SW activation evicts only prior AIU shell caches, never unrelated origin caches',async()=>{
- const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','unrelated-app','aiu-audio-data'];
+ const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10','unrelated-app','aiu-audio-data'];
  const context={self:{location:{origin:'https://example.test'},addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:()=>Promise.resolve()}},caches:{keys:async()=>keys,delete:async key=>deleted.push(key)},URL,Promise};vm.runInNewContext(code,context);
- let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1']);
+ let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9']);
 });
 test('stage text colours read from broadcast.css exceed 7:1 on their backgrounds',()=>{
  const css=readFileSync(new URL('../broadcast.css',import.meta.url),'utf8');

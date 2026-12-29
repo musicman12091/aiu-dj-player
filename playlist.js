@@ -35,13 +35,14 @@ function rows(id, list) {
   }
 }
 
-// One request per poll. GET /queue is a single stored read on the Worker and carries the whole
-// set, so Now Playing, Up Next and the full Played list all come from it. A hidden tab does not poll.
+// One request per poll. GET /queue carries the whole set, so Now Playing, Up Next and the full
+// Played list all come from it. The Worker marks it cacheable for 10 seconds, so many listeners
+// share one answer from Cloudflare's edge. A hidden tab does not poll.
 async function poll() {
   if (busy || document.hidden) return;
   busy = true;
   try {
-    const res = await B.request(B.workerBase(), '/queue');
+    const res = await B.request(B.workerBase(), '/queue', '', undefined, true);
     const view = B.publicView(res.data);
     const now = view.nowPlaying ? [view.nowPlaying] : [];
     const sig = JSON.stringify([now, view.upNext, view.played]);

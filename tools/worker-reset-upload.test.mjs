@@ -46,7 +46,7 @@ const post = (path, body, key) => req(path, { method: 'POST', headers: Object.as
 test('health advertises /reset and keeps uploads off by default', async () => {
   const w = await load();
   const body = await (await w.fetch(req('/health'), env(fakeKv()), {})).json();
-  assert.equal(body.version, '3.5.0');
+  assert.equal(body.version, '3.6.0');
   assert.ok(body.endpoints.includes('/reset'));
   assert.equal(body.uploadsEnabled, false);
   assert.ok(!body.endpoints.includes('/upload'));

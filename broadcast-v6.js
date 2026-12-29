@@ -69,12 +69,14 @@
     try { const u = new URL(val || DEFAULT_WORKER); if (u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost','127.0.0.1'].includes(u.hostname))) return u.origin + u.pathname.replace(/\/$/,''); } catch {}
     return DEFAULT_WORKER;
   }
-  async function request(base,path,key,body) {
+  // `shared` is for the public playlist poll: no forced no-cache request headers, so Cloudflare's edge
+  // (and the browser, for 10 s) may answer GET /queue without waking the Worker.
+  async function request(base,path,key,body,shared) {
     const controller = new AbortController(), timer = setTimeout(()=>controller.abort(),10000);
     try {
       const headers = {}; if (key) headers['X-AIU-Host-Key']=key;
       if (body !== undefined) headers['Content-Type']='application/json';
-      const r = await fetch(base+path,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:controller.signal});
+      const r = await fetch(base+path,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:shared&&body===undefined&&!key?'default':'no-store',signal:controller.signal});
       const data = await r.json(); if (!r.ok || data.ok===false) throw Error(data.error || 'HTTP '+r.status); return data;
     } finally { clearTimeout(timer); }
   }

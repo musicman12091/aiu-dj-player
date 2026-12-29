@@ -1,12 +1,13 @@
 # aiu-dj-worker
 
-The Cloudflare Worker behind DJ Deck v3.5 (worker 3.4.0). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
+The Cloudflare Worker behind the DJ Deck (worker 3.6.0). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
 
 | Endpoint | What it does |
 |---|---|
-| `GET /resolve?url=<suno link>` | Follows `suno.com/s/…` redirects, refuses playlist and cover-image links, and returns `{ ok, songUuid, title, artist, originalUrl, embedUrl, audioUrl, audioUrlSource, streamProxyUrl, coverUrl, durationSeconds }`. `audioUrl` is scraped from `suno.com/embed/<id>` (JSON `audio_url` / `media_urls`, or `og:audio`). Titles are decoded (`&#xE9;` → é). Only Suno addresses are accepted, so it can't be used as an open proxy. |
+| `GET /resolve?url=<suno link>` | Follows `suno.com/s/…` redirects, refuses cover-image links, and returns `{ ok, songUuid, title, artist, originalUrl, embedUrl, audioUrl, audioUrlSource, streamProxyUrl, coverUrl, durationSeconds, lyrics }`. `lyrics` (3.6.0) is the song's lyric text when the page carries it next to this song's own id, cleaned and cut to 30,000 characters, else `null`. It is for the host deck's stage only: `POST /queue` drops any `lyrics` field, so lyrics never reach the public queue. `audioUrl` is scraped from `suno.com/embed/<id>` (JSON `audio_url` / `media_urls`, or `og:audio`). Titles are decoded (`&#xE9;` → é). Only Suno addresses are accepted, so it can't be used as an open proxy. |
+| `GET /resolve?url=https://suno.com/playlist/<id>` | **3.6.0.** Expands a public Suno playlist: `{ ok, kind: "playlist", playlistId, title, originalUrl, source, total, truncated, tracks: [{ songUuid, originalUrl, title, artist, coverUrl, durationSeconds, lyrics }] }`, at most 75 songs, in playlist order. Reads `studio-api.prod.suno.com/api/playlist/<id>/?page=N` first; if that is refused it falls back to the playlist page and returns song ids only (`source: "html"`, other fields `null`). `playlist_not_found` (404) / `upstream_blocked` (502) when neither works. Remembered for 5 minutes. `/submit` and `/inbox/ingest` still refuse playlists. |
 | `GET /stream?id=<song id>` | Off unless `STREAM_ENABLED` is `true`. While off it returns `stream_disabled` immediately and does not contact `cdn1.suno.ai`. When on, it relays a clear audio file (the scraped URL when it is a real container, then `cdn1` / `cdn2`) with `Access-Control-Allow-Origin: *` and byte ranges. |
-| `GET /queue` | The saved queue (anyone can read). |
+| `GET /queue` | The saved queue (anyone can read). **3.6.0:** answered with `Cache-Control: public, max-age=10`, so with `[cache] enabled = true` in `wrangler.toml` Cloudflare serves listeners from its edge for 10 seconds without running the Worker. The Worker also keeps its own 10-second copy, so even uncached requests cost at most one KV read per 10 seconds per running instance. A publish is visible to new listeners within about 10 seconds. |
 | `POST /queue` | Saves the queue (up to 500 songs, 1 MB). Needs header `X-AIU-Host-Key`. |
 | `GET /playlist` | Slim public view for the guest page: now playing, up next, recently played, how many are waiting, open/paused. `inboxOpen` stays true while a session queue is active so Playlist and Recently Played still show when new requests are paused. Notes on songs still waiting for approval aren't included. |
 | `POST /submit` | Guest request `{ url, name, pin, blurb }`. Needs a valid name + PIN (a new name is claimed). Looks the song up, refuses duplicates and anything while paused, allows one request per address every 15 seconds, and stores it for the deck (kept up to 3 days). |
@@ -14,6 +15,7 @@ The Cloudflare Worker behind DJ Deck v3.5 (worker 3.4.0). One file (`src/index.j
 | `POST /login` | `{ name, pin }` checks a guest's name + 4-digit PIN. The first PIN used with a name claims it. PINs are stored as salted SHA-256 hashes. 5 wrong in a row lock the name for 15 minutes (`locked`, `retryAfter`); otherwise `wrong_pin` with `triesLeft`. |
 | `POST /unsubmit` | `{ name, pin, songUuid, subId }` takes back the guest's own song while it's waiting or in the playlist. Refuses `not_yours`, `already_playing`, `already_played`. The deck removes it at its next inbox check; `/playlist` hides it straight away. |
 | `POST /inbox/ack` | `{ ids, withdrawn }` removes requests the deck has taken in and take-backs it has applied. Needs `X-AIU-Host-Key`. |
+| `POST /inbox/ingest` | **3.6.0.** The host's own intake (used by `tools/discord-link-catcher`). `{ items: [{ url, submittedBy, blurb, capturedAt }] }` (or one such object), up to 20 per call, with `X-AIU-Host-Key`. Takes Suno song links and YouTube links (`songUuid: "yt-<11-character id>"`, title and channel from YouTube oEmbed). No name/PIN, no cooldown, and it works while guest requests are paused. Answers `{ ok, accepted: [{ id, songUuid, title, artist }], rejected: [{ url, error }] }`; a song already waiting, queued or playing is `already_in_queue`. Records use the same `sub:` ids (30 characters) and inbox as guest requests, with `source: "ingest"` and no `owner`. Costs one KV list per call. |
 | `POST /account/reset` | `{ name }` forgets a guest's PIN so their next one claims the name again. Needs `X-AIU-Host-Key`. |
 | `GET /health` | Status check. |
 | `POST /reset` | **Draft 3.5.0, not deployed.** `{ "confirm": "reset-all" }` with `X-AIU-Host-Key`. Empties the saved queue and the guest inbox + take-back list; keeps guest names/PINs and the pause switch. |
@@ -53,4 +55,6 @@ npx wrangler secret put AIU_HOST_KEY
 
 ## Testing locally
 
-`TEST_SUNO_ORIGIN` and `TEST_CDN_ORIGINS` point the Worker at a local mock of Suno for automated tests. Never set them in production.
+`TEST_SUNO_ORIGIN`, `TEST_SUNO_API_ORIGIN`, `TEST_YT_ORIGIN` and `TEST_CDN_ORIGINS` point the Worker at local mocks of Suno and YouTube for automated tests. Never set them in production.
+
+`node --test tools/worker-phase2.test.mjs` covers lyrics, playlist expansion, the cacheable queue read and `/inbox/ingest` with fixture pages. Those fixtures are the shapes the parser was written for; they were not checked against the live Suno site, so confirm one real song and one real playlist after a deploy (`lyrics` and `tracks` simply come back empty if Suno's pages differ).

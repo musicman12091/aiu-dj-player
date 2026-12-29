@@ -8,14 +8,14 @@
      node tests/verify-broadcast-v6.cjs            (CHROME=/path/to/chrome and PORT=8766 are optional) */
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
-const { readFileSync, mkdirSync, existsSync } = require('node:fs');
+const { mkdirSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
+const { loadWorker, fulfillFromWorker, KEY, PLAYLIST, PLAYLIST_SONGS, lyricsFor } = require('./lib-worker-fixture.cjs');
 
 const REPO = join(__dirname, '..');
 const PORT = Number(process.env.PORT) || 8766;
 const BASE = 'http://127.0.0.1:' + PORT + '/aiu-dj-player/';
 const SHOTS = join(REPO, 'scratch');
-const KEY = 'test-host-key-not-a-secret';
 const A = '11111111-1111-4111-8111-111111111111', B2 = '22222222-2222-4222-8222-222222222222';
 const C = '33333333-3333-4333-8333-333333333333', D = '44444444-4444-4444-8444-444444444444';
 const YT = 'dQw4w9WgXcQ';
@@ -24,47 +24,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const passed = [];
 const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
-async function loadWorker() {
-  // Cloudflare Workers add crypto.subtle.timingSafeEqual; Node does not.
-  if (typeof crypto.subtle.timingSafeEqual !== 'function') {
-    crypto.subtle.timingSafeEqual = (a, b) => {
-      const x = new Uint8Array(a.buffer || a), y = new Uint8Array(b.buffer || b);
-      if (x.length !== y.length) return false;
-      let d = 0;
-      for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
-      return d === 0;
-    };
-  }
-  const source = readFileSync(join(REPO, 'worker/src/index.js'), 'utf8');
-  const worker = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).default;
-  const ops = { get: 0, put: 0, list: 0, delete: 0 };
-  const m = new Map();
-  const kv = {
-    m,
-    async get(k, type) { ops.get++; if (!m.has(k)) return null; const v = m.get(k); return type === 'json' ? JSON.parse(v) : v; },
-    async put(k, value) { ops.put++; m.set(k, value); },
-    async delete(k) { ops.delete++; m.delete(k); },
-    async list({ prefix }) { ops.list++; return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true, cursor: '' }; }
-  };
-  const env = { AIU_QUEUE_KV: kv, AIU_HOST_KEY: KEY, TEST_SUNO_ORIGIN: 'https://suno-fixture.invalid', SUBMIT_GAP_SECONDS: '0' };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const u = new URL(String(input && input.url ? input.url : input));
-    if (u.origin !== 'https://suno-fixture.invalid') return realFetch(input, init);
-    const hit = u.pathname.match(/\/(?:embed|song)\/([0-9a-f-]{36})/i);
-    if (!hit) return new Response('not found', { status: 404 });
-    return new Response('<html><head><title>Track ' + hit[1].slice(0, 4) + ' | Suno</title><meta property="og:title" content="Track ' + hit[1].slice(0, 4) + '"></head><body><script>' +
-      JSON.stringify({ id: hit[1], duration: 90 }) + '</script></body></html>', { headers: { 'Content-Type': 'text/html' } });
-  };
-  const call = async (path, body) => {
-    const res = await worker.fetch(new Request('https://worker.invalid' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, {});
-    return { status: res.status, body: await res.json() };
-  };
-  return { worker, env, kv, ops, call };
-}
-
 (async () => {
-  const W = await loadWorker();
+  const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
   const args = ['--no-sandbox', '--disable-dev-shm-usage'];
   const chrome = process.env.CHROME && existsSync(process.env.CHROME) ? process.env.CHROME : undefined;
@@ -77,16 +38,7 @@ async function loadWorker() {
     await ctx.route('**/*', async (route) => {
       const req = route.request(), u = new URL(req.url());
       if (u.hostname === '127.0.0.1') return route.continue();
-      if (u.hostname.endsWith('workers.dev')) {
-        const headers = {};
-        for (const [k, v] of Object.entries(await req.allHeaders())) if (!k.startsWith(':')) headers[k] = v;
-        const init = { method: req.method(), headers };
-        if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method())) init.body = req.postData() || '';
-        const res = await W.worker.fetch(new Request(req.url(), init), W.env, {});
-        const from = ((req.frame() && req.frame().url()) || '').replace(BASE, '').split('?')[0] || 'index.html';
-        calls.push({ from, method: req.method(), path: u.pathname, search: u.search, status: res.status, key: !!headers['x-aiu-host-key'] });
-        return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
-      }
+      if (u.hostname.endsWith('workers.dev')) return fulfillFromWorker(route, W, calls, BASE);
       if (u.hostname.includes('youtube.com') && u.pathname.startsWith('/oembed')) return route.fulfill({ status: 200, json: {}, headers: { 'access-control-allow-origin': '*' } });
       if (u.hostname.includes('youtube.com')) return route.fulfill({ contentType: 'text/html', body: '<script>window.commands=[];addEventListener("message",e=>{commands.push(e.data)})</script>' });
       if (/\.(jpe?g|png|webp)$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
@@ -121,14 +73,55 @@ async function loadWorker() {
     await host.waitForFunction((b) => window.__aiuDeck.getState().tracks.find((t) => t.songUuid === b).title === 'Host renamed', B2);
     ok('inline title edit');
 
-    // ---- Suno playlist link: today's Worker refuses it, the line is kept for later
-    await host.locator('#inputSunoUrl').fill('https://suno.com/playlist/55555555-5555-4555-8555-555555555555');
+    // ---- Suno playlist link: the Worker expands it and the deck builds the rows from that one answer
+    const resolvesBefore = calls.filter((c) => c.path === '/resolve').length;
+    await host.locator('#inputSunoUrl').fill('https://suno.com/playlist/' + PLAYLIST + '\nhttps://suno.com/playlist/66666666-6666-4666-8666-666666666666');
     await host.locator('#btnFetchAndSubmit').click();
-    await host.waitForFunction(() => !document.querySelector('#btnFetchAndSubmit').disabled && /playlist/.test(document.querySelector('#inputSunoUrl').value));
-    assert.equal(calls.filter((c) => c.path === '/resolve' && c.search.includes('playlist')).pop().status, 400);
-    assert.equal((await state()).tracks.length, 4);
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 6);
+    await host.waitForFunction(() => !document.querySelector('#btnFetchAndSubmit').disabled);
+    st = await state();
+    const seeded = st.tracks.filter((t) => PLAYLIST_SONGS.includes(t.songUuid));
+    assert.deepEqual(seeded.map((t) => [t.title, t.artist, t.durationSeconds, t.trackType]), [['Playlist song 1', 'List Artist', 121, 'suno'], ['Playlist song 2', 'List Artist', 122, 'suno']]);
+    assert.deepEqual(seeded.map((t) => t.lyrics), PLAYLIST_SONGS.map(lyricsFor), 'lyrics arrive with the playlist');
+    assert.equal(st.tracks.filter((t) => t.songUuid === A).length, 1, 'a song already in the set is not added twice');
+    await sleep(600);
+    const playlistResolves = calls.filter((c) => c.path === '/resolve').slice(resolvesBefore);
+    assert.equal(playlistResolves.length, 2, 'one call per playlist link and none per song: ' + JSON.stringify(playlistResolves.map((c) => c.search)));
+    assert.deepEqual(playlistResolves.map((c) => c.status), [200, 404]);
+    assert.match(await host.locator('#inputSunoUrl').inputValue(), /^https:\/\/suno\.com\/playlist\/66666666/, 'a playlist that cannot be read stays in the box');
     await host.locator('#inputSunoUrl').fill('');
-    ok('playlist link rejected by the real Worker and retained');
+    ok('playlist expands into seeded rows with no per-song lookups; unreadable playlist retained');
+
+    // ---- Discord capture: window.postMessage from this window only, local to this PC
+    const putsBefore = W.ops.put, keyedBefore = calls.filter((c) => c.key).length;
+    await host.evaluate(() => {
+      const send = (data) => window.postMessage(data, location.origin);
+      send({ type: 'AIU_DISCORD_CAPTURE', url: 'https://youtu.be/capture0001?t=3', submittedBy: '  Dana\u202E ', blurb: 'spin this', capturedAt: 1700000000000 });
+      send({ type: 'AIU_DISCORD_CAPTURE', url: 'https://youtu.be/capture0001' });                       // same song again
+      send({ type: 'AIU_DISCORD_CAPTURE', url: 'https://suno.com/playlist/55555555-5555-4555-8555-555555555555' }); // not one song
+      send({ type: 'AIU_DISCORD_CAPTURE', url: 'javascript:alert(1)' });
+      send({ type: 'SOMETHING_ELSE', url: 'https://youtu.be/ignored00001' });
+      // the same message from another window (a frame) must be ignored
+      const f = document.createElement('iframe');
+      f.srcdoc = '<script>parent.postMessage({ type: "AIU_DISCORD_CAPTURE", url: "https://youtu.be/framed00001", submittedBy: "Frame" }, "*")<\/script>';
+      f.style.display = 'none';
+      document.body.append(f);
+    });
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('Dana'));
+    await sleep(400);
+    assert.equal(await host.locator('#v6InboxList .v6-inbox-row').count(), 1, await host.locator('#v6InboxList').innerText());
+    assert.match(await host.locator('#v6InboxList').innerText(), /YouTube · capture0001[\s\S]*Dana · Discord · this PC only[\s\S]*spin this/);
+    assert.doesNotMatch(await host.locator('#v6InboxList').innerText(), /Frame|framed|ignored/);
+    assert.equal(JSON.parse(await host.evaluate(() => localStorage.getItem('aiu_discord_captures_v1'))).length, 1);
+    await host.locator('#v6InboxList').getByRole('button', { name: 'Approve' }).click();
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.some((t) => t.songUuid === 'yt-capture0001'));
+    st = await state();
+    const captured = st.tracks.find((t) => t.songUuid === 'yt-capture0001');
+    assert.deepEqual([captured.trackType, captured.submittedBy, captured.blurb, captured.status], ['youtube', 'Dana', 'spin this', 'queued']);
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_discord_captures_v1')), null);
+    assert.equal(W.ops.put, putsBefore, 'a capture and its approval write nothing to the Worker store');
+    assert.equal(calls.filter((c) => c.key).length, keyedBefore, 'no host-key call while not connected');
+    ok('AIU_DISCORD_CAPTURE reaches the Bot Inbox from this window only; approval is local');
 
     // ---- play + viewer stage
     await host.locator('#btnAdvanceNext').click();
@@ -139,11 +132,18 @@ async function loadWorker() {
     await stage.waitForLoadState();
     await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent !== 'No track loaded');
     assert.equal(await stage.locator('button,input,textarea,audio,iframe,canvas,video,form').count(), 0);
+    // auto-lyrics: the Worker read them from the song page, the host typed nothing
+    await stage.waitForFunction((want) => document.querySelector('#stageLyrics').textContent === want, lyricsFor(D));
+    assert.equal(await host.locator('#v6Lyrics').inputValue(), lyricsFor(D), 'the editorial box shows what the stage shows');
+    assert.notEqual((await state()).tracks.find((t) => t.songUuid === D).hostLyricsOverride, true);
+    // a manual edit wins and locks auto-lyrics out for this track
     await host.locator('#v6Title').fill('Live title override');
     await host.locator('#v6Lyrics').fill('Line one\nLine two\nLine three');
     await host.locator('#v6Apply').click();
     await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent === 'Live title override');
     assert.match(await stage.locator('#stageLyrics').textContent(), /Line two/);
+    st = await state();
+    assert.deepEqual([st.tracks.find((t) => t.songUuid === D).hostLyricsOverride, st.tracks.find((t) => t.songUuid === D).lyrics], [true, 'Line one\nLine two\nLine three']);
     await stage.setViewportSize({ width: 1280, height: 720 });
     const box = await stage.locator('.stage-canvas').boundingBox();
     assert.ok(Math.abs(box.width / box.height - 16 / 9) < 0.01 && Math.round(box.width) === 1280, '16:9 at 1280x720');
@@ -161,7 +161,7 @@ async function loadWorker() {
     assert.ok(phone.sw <= phone.iw && phone.sh <= phone.ih, 'no stage overflow on a phone');
     await stage.screenshot({ path: join(SHOTS, 'v6-stage-412x915.png') });
     await stage.setViewportSize({ width: 1280, height: 720 });
-    ok('stage sync, lyrics, 16:9 desktop and readable portrait');
+    ok('stage sync, auto-lyrics then manual override, 16:9 desktop and readable portrait');
 
     // ---- connect: a rejected key must not go live, must not be stored, must not start polling
     await host.locator('#v6Key').fill('wrong-key');
@@ -178,14 +178,34 @@ async function loadWorker() {
     await host.locator('#v6Connect').click();
     await host.waitForFunction(() => /Live set published/.test(document.querySelector('#v6LiveStatus').textContent));
     assert.equal((await host.locator('#v6Connect').textContent()).trim(), 'Disconnect');
-    let stored = JSON.parse(W.kv.m.get('queue:v1'));
+    let stored = JSON.parse(W.kv.value('queue:v1'));
     assert.equal(stored.data.deckVersion, '6.0');
-    assert.equal(stored.data.tracks.length, 4);
-    assert.ok(!JSON.stringify(stored).includes('Line one') && !JSON.stringify(stored).includes(KEY), 'no lyrics or key in the public store');
+    assert.equal(stored.data.tracks.length, (await state()).tracks.length);
+    assert.equal(stored.data.tracks.length, 7);
+    assert.ok(!/Line one|Auto lyrics|lyrics/.test(JSON.stringify(stored)) && !JSON.stringify(stored).includes(KEY), 'no lyrics (typed or automatic) and no key in the public store');
+    assert.ok(!/Dana|spin this/.test(JSON.stringify(stored)), 'Discord names and message text are not published');
     ok('connect publishes the set; lyrics and key stay private');
 
-    // ---- guest request through the real Worker -> Bot Inbox -> Play Next -> publish, then ack
+    // ---- host-key intake (what the Discord catcher uses with no deck tab open): YouTube + Suno
     await host.waitForFunction(() => /pending/.test(document.querySelector('#v6InboxStatus').textContent));
+    const intake = await W.call('/inbox/ingest', { items: [{ url: 'https://youtu.be/ingest00001', submittedBy: 'Erin', blurb: 'from discord' }, { url: 'https://suno.com/song/ffffffff-ffff-4fff-8fff-ffffffffffff', submittedBy: 'Erin' }] }, KEY);
+    assert.equal(intake.body.accepted.length, 2);
+    await host.locator('#v6RefreshInbox').click();
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('A YouTube title'));
+    assert.match(await host.locator('#v6InboxList').innerText(), /A YouTube title[\s\S]*Some Channel · Erin[\s\S]*Track ffff/);
+    await host.locator('.v6-inbox-row').filter({ hasText: 'A YouTube title' }).getByRole('button', { name: 'Approve' }).click();
+    await host.waitForFunction(() => !document.querySelector('#v6InboxList').textContent.includes('A YouTube title'));
+    st = await state();
+    const ytRow = st.tracks.find((t) => t.songUuid === 'yt-ingest00001');
+    assert.deepEqual([ytRow.trackType, ytRow.youtubeId, ytRow.title, ytRow.artist, ytRow.subId, ytRow.submittedBy], ['youtube', 'ingest00001', 'A YouTube title', 'Some Channel', intake.body.accepted[0].id, 'Erin']);
+    await host.locator('.v6-inbox-row').filter({ hasText: 'Track ffff' }).getByRole('button', { name: 'Reject' }).click();
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('No pending'));
+    stored = JSON.parse(W.kv.value('queue:v1'));
+    assert.ok(stored.data.tracks.some((t) => t.songUuid === 'yt-ingest00001') && !stored.data.tracks.some((t) => t.songUuid.startsWith('ffffffff')));
+    assert.ok(![...W.kv.m.keys()].some((k) => k.startsWith('sub:')), 'both intake rows acknowledged');
+    ok('YouTube and Suno from /inbox/ingest: approve and reject');
+
+    // ---- guest request through the real Worker -> Bot Inbox -> Play Next -> publish, then ack
     const sub = await W.call('/submit', { url: 'https://suno.com/song/' + C, name: 'Guest', pin: '1234', blurb: 'private note' });
     assert.equal(sub.body.ok, true);
     await host.locator('#v6RefreshInbox').click();
@@ -193,13 +213,14 @@ async function loadWorker() {
     await host.locator('#v6InboxList').getByRole('button', { name: 'Play Next' }).click();
     await host.waitForFunction((c) => { const s = window.__aiuDeck.getState(); return s.preCue && s.preCue.songUuid === c; }, C);
     await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('No pending'));
-    stored = JSON.parse(W.kv.m.get('queue:v1'));
+    stored = JSON.parse(W.kv.value('queue:v1'));
     const guest = stored.data.tracks.find((t) => t.songUuid === C);
     assert.ok(guest && guest.owner === 'guest' && guest.subId === sub.body.id);
     assert.ok(!JSON.stringify(stored).includes('private note'));
     assert.ok(![...W.kv.m.keys()].some((k) => k.startsWith('sub:')), 'request removed after ack');
     assert.deepEqual(calls.filter((c) => c.method === 'POST').slice(-2).map((c) => c.path), ['/queue', '/inbox/ack']);
-    ok('inbox accept publishes before ack');
+    await host.waitForFunction((want) => { const t = window.__aiuDeck.getState().tracks.find((x) => x.songUuid === '33333333-3333-4333-8333-333333333333'); return t && t.lyrics === want; }, lyricsFor(C));
+    ok('inbox accept publishes before ack; the cued row fetches its lyrics');
 
     // ---- the scheduled inbox poll asks ?since= and costs no KV listing when nothing is new
     const listsBefore = W.ops.list, inboxBefore = calls.filter((c) => c.path === '/inbox').length;
@@ -223,7 +244,8 @@ async function loadWorker() {
     assert.ok(await listener.getByRole('link', { name: /Open in Suno/ }).count());
     assert.match(await listener.locator('#publicNext article').first().textContent(), /Track 3333/, 'pre-cue is first in Up Next');
     const fromPlaylist = calls.filter((c) => c.from === 'playlist.html');
-    assert.ok(fromPlaylist.length >= 1 && fromPlaylist.every((c) => c.method === 'GET' && c.path === '/queue' && !c.key), JSON.stringify(fromPlaylist));
+    assert.ok(fromPlaylist.length >= 1 && fromPlaylist.every((c) => c.method === 'GET' && c.path === '/queue' && !c.key && c.cache === 'public, max-age=10'), JSON.stringify(fromPlaylist));
+    assert.ok(!/Auto lyrics|Line one/.test(await listener.content()), 'no lyrics on the public page');
     await listener.setViewportSize({ width: 412, height: 915 });
     assert.ok(await listener.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await listener.screenshot({ path: join(SHOTS, 'v6-playlist-412x915.png'), fullPage: true });
@@ -268,8 +290,8 @@ async function loadWorker() {
     await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 0);
     assert.equal(await frameSrc('sunoEmbedFrame'), 'about:blank');
     assert.equal(await frameSrc('youtubeEmbedFrame'), 'about:blank');
-    for (let i = 0; i < 30 && JSON.parse(W.kv.m.get('queue:v1')).data.tracks.length; i++) await sleep(500);
-    assert.equal(JSON.parse(W.kv.m.get('queue:v1')).data.tracks.length, 0);
+    for (let i = 0; i < 30 && JSON.parse(W.kv.value('queue:v1')).data.tracks.length; i++) await sleep(500);
+    assert.equal(JSON.parse(W.kv.value('queue:v1')).data.tracks.length, 0);
     ok('Reset blanks players and publishes the empty set');
 
     await host.setViewportSize({ width: 1280, height: 720 });
