@@ -2,8 +2,8 @@
    Same-origin static files only, all paths relative to this file (./), so the
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
-// Studio v5.0. This origin also hosts other apps.
-const CACHE = 'aiu-deck-shell-v8';
+// Broadcast suite v6.0 on Studio v5.0. This origin also hosts other apps.
+const CACHE = 'aiu-deck-shell-v9';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 
@@ -14,6 +14,12 @@ function networkOnly(url) {
 }
 const SHELL = [
   './index.html',
+  './stage.html',
+  './playlist.html',
+  './broadcast-v6.js',
+  './broadcast.css',
+  './stage.js',
+  './playlist.js',
   './submit.html',
   './submit-uploader.js',
   './theme.css',
@@ -76,7 +82,9 @@ self.addEventListener('fetch', function (event) {
         const hit = await cache.match(request);
         if (hit) return hit;
         if (request.mode === 'navigate') {
-          if (url.pathname.slice(-11) === 'submit.html') return cache.match('./submit.html');
+          for (const page of ['submit.html', 'stage.html', 'playlist.html']) {
+            if (url.pathname.endsWith('/' + page)) return cache.match('./' + page);
+          }
           return cache.match('./index.html');
         }
         return new Response('', { status: 504, statusText: 'Offline' });

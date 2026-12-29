@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bounded browser verification for the deck (index.html) and submit.html.
+# Bounded browser verification for the deck (index.html), submit.html and the v6 broadcast pages.
 # Serves the repo locally, drives local Google Chrome over CDP on port 9343
 # (no installs), and always kills the server and that Chrome on exit/timeout.
 #   bash tests/run-browser-verify.sh        (logs and results go to scratch/)
@@ -28,7 +28,21 @@ node tests/static-server.mjs "$PORT" &
 SERVER_PID=$!
 sleep 0.5
 
-timeout 90s node tests/verify-browser.mjs --port "$PORT" 2>&1 | tee scratch/browser-verify.log
+LIMIT="${VERIFY_TIMEOUT_S:-90}"
+export VERIFY_TIMEOUT_S="$LIMIT"
+timeout "${LIMIT}s" node tests/verify-browser.mjs --port "$PORT" 2>&1 | tee scratch/browser-verify.log
 STATUS=${PIPESTATUS[0]}
-[ "$STATUS" = "124" ] && echo "TIMEOUT: verification exceeded 90s" | tee -a scratch/browser-verify.log
-exit "$STATUS"
+[ "$STATUS" = "124" ] && echo "TIMEOUT: verification exceeded ${LIMIT}s" | tee -a scratch/browser-verify.log
+
+# Broadcast suite: host deck -> viewer stage -> public playlist, against this repo's own Worker code.
+# It needs Playwright. A machine without it gets a loud SKIPPED and a non-zero exit, never a silent pass.
+if node -e "require('playwright')" >/dev/null 2>&1; then
+  PORT="$PORT" timeout "${LIMIT}s" node tests/verify-broadcast-v6.cjs 2>&1 | tee scratch/broadcast-v6.log
+  V6_STATUS=${PIPESTATUS[0]}
+  [ "$V6_STATUS" = "124" ] && echo "TIMEOUT: broadcast check exceeded ${LIMIT}s" | tee -a scratch/broadcast-v6.log
+else
+  echo "SKIPPED v6 broadcast check: Playwright is not installed, so stage / playlist / inbox were NOT verified" | tee scratch/broadcast-v6.log
+  V6_STATUS=3
+fi
+[ "$STATUS" != "0" ] && exit "$STATUS"
+exit "$V6_STATUS"
