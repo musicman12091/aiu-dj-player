@@ -1,6 +1,7 @@
-/* Relay only. A captured link goes to an open AIU host deck tab. If no deck tab is open and the
-   optional Worker host key is set, it goes to the Worker's /inbox/ingest instead. Otherwise it is
-   held (this browser session only) until a deck tab opens. No Discord access happens here. */
+/* Relay only. A captured link goes to an open AIU host deck tab (auto-injecting content-deck.js
+   into pre-existing deck tabs when needed). If no deck tab is open and the optional Worker host key
+   is set, it goes to the Worker's /inbox/ingest instead. Otherwise it is held (this browser session
+   only) until a deck tab opens. No Discord access happens here. */
 'use strict';
 const DECK_URLS = ['https://musicman12091.github.io/aiu-dj-player/*', 'http://127.0.0.1/*', 'http://localhost/*'];
 const MAX_HELD = 50;
@@ -24,16 +25,57 @@ async function bump(key) {
   await chrome.storage.session.set({ stats });
 }
 
+async function injectDeck(tabId) {
+  if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return false;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content-deck.js'] });
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
 async function toDeck(item) {
-  const tabs = await chrome.tabs.query({ url: DECK_URLS });
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({ url: DECK_URLS }); } catch (err) { return false; }
   let delivered = 0;
   for (const tab of tabs) {
+    if (!tab || !tab.id) continue;
     try {
       const answer = await chrome.tabs.sendMessage(tab.id, { type: 'AIU_DELIVER', item });
       if (answer && answer.ok) delivered += 1;
-    } catch (err) { /* that tab is not a deck */ }
+    } catch (err) {
+      if (await injectDeck(tab.id)) {
+        try {
+          const answer = await chrome.tabs.sendMessage(tab.id, { type: 'AIU_DELIVER', item });
+          if (answer && answer.ok) delivered += 1;
+        } catch (err2) { /* that tab is not a deck */ }
+      }
+    }
   }
   return delivered > 0;
+}
+
+async function ensureDeckTabs() {
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({ url: DECK_URLS }); } catch (err) { return 0; }
+  let ready = 0;
+  for (const tab of tabs) {
+    if (!tab || !tab.id) continue;
+    try {
+      const pong = await chrome.tabs.sendMessage(tab.id, { type: 'AIU_DECK_PING' });
+      if (pong && pong.deck) ready += 1;
+    } catch (err) {
+      if (await injectDeck(tab.id)) {
+        try {
+          const pong = await chrome.tabs.sendMessage(tab.id, { type: 'AIU_DECK_PING' });
+          if (pong && pong.deck) ready += 1;
+        } catch (err2) { /* not a deck tab */ }
+      }
+    }
+  }
+  if (ready > 0) await flushHeld();
+  return ready;
 }
 
 async function toWorker(item) {
@@ -64,12 +106,20 @@ async function relay(raw) {
   return { ok: false, via: 'held' };
 }
 
-async function flushHeld() {
-  const { held = [] } = await chrome.storage.session.get('held');
-  if (!held.length) return;
-  const still = [];
-  for (const item of held) if (!(await toDeck(item))) still.push(item);
-  await chrome.storage.session.set({ held: still });
+let flushing = null;
+function flushHeld() {
+  if (flushing) return flushing;
+  flushing = (async () => {
+    const { held = [] } = await chrome.storage.session.get('held');
+    if (!held.length) return;
+    const still = [];
+    for (const item of held) {
+      if (await toDeck(item)) await bump('deck');
+      else still.push(item);
+    }
+    await chrome.storage.session.set({ held: still });
+  })().finally(() => { flushing = null; });
+  return flushing;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
@@ -78,9 +128,17 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     relay(msg.item).then(respond, () => respond({ ok: false, via: 'error' }));
     return true;
   }
-  if (msg.type === 'AIU_ARMED_STATE' && sender.tab) {
-    chrome.action.setBadgeText({ tabId: sender.tab.id, text: msg.armed ? 'ON' : '' }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ tabId: sender.tab.id, color: '#b51e40' }).catch(() => {});
+  if (msg.type === 'AIU_ARMED_STATE') {
+    const tabId = sender && sender.tab && sender.tab.id;
+    if (tabId) {
+      chrome.action.setBadgeText({ tabId, text: msg.armed ? 'ON' : '' }).catch(() => {});
+      chrome.action.setBadgeBackgroundColor({ tabId, color: '#b51e40' }).catch(() => {});
+    }
+    if (msg.armed) ensureDeckTabs();
+  }
+  if (msg.type === 'AIU_ENSURE_DECK') {
+    ensureDeckTabs().then((ready) => respond({ ok: true, ready }), () => respond({ ok: false, ready: 0 }));
+    return true;
   }
   if (msg.type === 'AIU_DECK_READY') flushHeld();
 });

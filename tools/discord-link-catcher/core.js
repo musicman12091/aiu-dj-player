@@ -1,21 +1,68 @@
 /* AIU Discord Link Catcher: the rules, with no browser or Discord access in this file.
-   Loaded as a content script on discord.com and by node tests (tools/discord-catcher.test.mjs). */
+   Loaded as a content script on discord.com, in popup.html, and by node tests (tools/discord-catcher.test.mjs). */
 (function (root) {
   'use strict';
-  // Exactly one server channel: discord.com/channels/<server id>/<channel id>. DMs (@me) never match.
-  const CHANNEL_PATH = /^\/channels\/(\d{15,25})\/(\d{15,25})\/?$/;
+  const DISCORD_HOST = /^(?:[a-z0-9-]+\.)*discord\.com$/i;
+  const SNOWFLAKE = /^\d{15,22}$/;
+  // One server text or voice channel: /channels/<guildId>/<channelId> with optional 3rd segment, query, or hash. DMs (@me) never match.
+  const CHANNEL_PATH = /^\/channels\/(\d{15,22})\/(\d{15,22})(?:\/([^/?#]+))?\/?$/;
+  // Matches chat-messages-<chanId>-<msgId>, chat-messages-<msgId>, and data-list-item-id="chat-messages___..." variants.
+  const MSG_ATTR = /^chat-messages(?:___(?:chat-messages-)?|-)(?:(\d{15,22})-)?(\d{15,22})$/;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+  const FORMAT_CHARS = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
+  const TEXT_URL = /(?:^|[\s<(\["'])https?:\/\/[^\s<>()"'\]]+/gi;
+  const LEAD_DELIM = /^[\s<(\["']+/;
+  const TRAIL_PUNCT = /[.,;:!?)>\]"']+$/;
+
+  function isDiscordHost(hostname) {
+    return DISCORD_HOST.test(String(hostname || ''));
+  }
+
+  function parseLoc(loc) {
+    if (!loc) return null;
+    if (typeof loc === 'string') {
+      try { return new URL(loc); } catch (err) { return null; }
+    }
+    if (typeof loc === 'object') {
+      if (loc.hostname !== undefined || loc.pathname !== undefined) {
+        const rawPath = String(loc.pathname || '');
+        const cut = rawPath.search(/[?#]/);
+        return {
+          protocol: loc.protocol ? String(loc.protocol) : 'https:',
+          hostname: String(loc.hostname || ''),
+          pathname: cut === -1 ? rawPath : rawPath.slice(0, cut),
+          href: String(loc.href || '')
+        };
+      }
+      if (typeof loc.href === 'string') {
+        try { return new URL(loc.href); } catch (err) { return null; }
+      }
+    }
+    return null;
+  }
 
   function channelOf(loc) {
-    if (!loc || loc.hostname !== 'discord.com') return null;
-    const m = CHANNEL_PATH.exec(loc.pathname || '');
+    const u = parseLoc(loc);
+    if (!u || u.protocol !== 'https:' || !isDiscordHost(u.hostname)) return null;
+    const m = CHANNEL_PATH.exec(u.pathname || '');
     return m ? { guild: m[1], channel: m[2], path: '/channels/' + m[1] + '/' + m[2] } : null;
   }
 
-  // Discord message rows are <li id="chat-messages-<channel id>-<message id>">.
+  function unarmableReason(loc) {
+    const u = parseLoc(loc);
+    if (!u || !u.hostname) return 'Browser or extension page cannot be armed';
+    if (u.protocol !== 'https:') return 'Requires https:// on discord.com (got ' + u.protocol + ')';
+    if (!isDiscordHost(u.hostname)) return 'Host "' + u.hostname + '" is not discord.com';
+    const p = u.pathname || '/';
+    if (/^\/channels\/@me(?:\/|$)/.test(p)) return 'Direct messages (/channels/@me) are never read';
+    if (/^\/channels\//.test(p)) return 'Path "' + p + '" is not /channels/<serverId>/<channelId> (15-22 digit IDs)';
+    return 'Path "' + p + '" is not a server channel (/channels/<serverId>/<channelId>)';
+  }
+
+  // Discord message rows carry chat-messages-<chanId>-<msgId>, chat-messages-<msgId>, or data-list-item-id="chat-messages___...".
   function snowflakeOf(elementId) {
-    const m = /^chat-messages-(?:(\d{15,25})-)?(\d{15,25})$/.exec(String(elementId || ''));
+    const m = MSG_ATTR.exec(String(elementId || '').trim());
     return m ? { channel: m[1] || null, id: m[2] } : null;
   }
 
@@ -25,7 +72,7 @@
   }
   function maxSnowflake(ids) {
     let max = null;
-    for (const id of ids || []) if (/^\d{15,25}$/.test(String(id)) && (max === null || newer(id, max))) max = String(id);
+    for (const id of ids || []) if (SNOWFLAKE.test(String(id)) && (max === null || newer(id, max))) max = String(id);
     return max;
   }
   // The id Discord would give a message created at this moment: the floor when a channel shows no messages.
@@ -54,6 +101,24 @@
     return id && YT_ID.test(id) ? 'https://www.youtube.com/watch?v=' + id : null;
   }
 
+  function extractUrls(text) {
+    const cleaned = String(text || '').replace(FORMAT_CHARS, '');
+    const matches = cleaned.match(TEXT_URL) || [];
+    return matches.map((raw) => raw.replace(LEAD_DELIM, '').replace(TRAIL_PUNCT, ''));
+  }
+
+  function musicLinksIn(msg) {
+    if (!msg) return [];
+    const out = [];
+    const candidates = [...(Array.isArray(msg.links) ? msg.links : []), ...extractUrls(msg.text)];
+    for (const raw of candidates) {
+      const cleaned = String(raw || '').replace(FORMAT_CHARS, '').trim().replace(TRAIL_PUNCT, '');
+      const url = musicLink(cleaned);
+      if (url && !out.includes(url)) out.push(url);
+    }
+    return out;
+  }
+
   function cleanText(s, max) {
     const flat = Array.from(String(s || '')).map((ch) => {
       const c = ch.codePointAt(0);
@@ -74,18 +139,17 @@
       armedMax,
       seenCount: () => seen.size,
       offer(msg) {
-        if (!msg || !/^\d{15,25}$/.test(String(msg.id))) return [];
+        if (!msg || !SNOWFLAKE.test(String(msg.id))) return [];
         if (msg.channel && String(msg.channel) !== channel) return [];
         if (!newer(msg.id, armedMax)) return [];
         const out = [];
-        for (const href of msg.links || []) {
-          const url = musicLink(href);
-          if (!url || seen.has(url)) continue;
+        for (const url of musicLinksIn(msg)) {
+          if (seen.has(url)) continue;
           seen.add(url);
           out.push({
             url,
             submittedBy: cleanText(msg.author, 40) || 'Discord',
-            blurb: cleanText(String(msg.text || '').replace(/https?:\/\/\S+/g, ' '), 200),
+            blurb: cleanText(String(msg.text || '').replace(/<?https?:\/\/\S+>?/gi, ' '), 200),
             capturedAt: Number(msg.at) || Date.now()
           });
         }
@@ -94,7 +158,21 @@
     };
   }
 
-  const api = { CHANNEL_PATH, channelOf, snowflakeOf, newer, maxSnowflake, snowflakeAt, musicLink, cleanText, createCatcher };
+  const api = {
+    CHANNEL_PATH,
+    isDiscordHost,
+    channelOf,
+    unarmableReason,
+    snowflakeOf,
+    newer,
+    maxSnowflake,
+    snowflakeAt,
+    musicLink,
+    extractUrls,
+    musicLinksIn,
+    cleanText,
+    createCatcher
+  };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.AiuCatcherCore = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

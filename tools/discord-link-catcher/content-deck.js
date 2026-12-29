@@ -2,9 +2,21 @@
    which the deck accepts only from its own window and origin. Nothing else is read or changed. */
 (() => {
   'use strict';
+  try {
+    if (typeof globalThis.__aiuDeckCatcherAlive === 'function' && globalThis.__aiuDeckCatcherAlive()) return;
+  } catch (err) { /* stale isolated world after extension reload */ }
+  globalThis.__aiuDeckCatcherAlive = () => {
+    try { return !!(chrome && chrome.runtime && chrome.runtime.id); } catch (err) { return false; }
+  };
+
   const isDeck = () => !!document.getElementById('v6InboxList');
   chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
-    if (!msg || msg.type !== 'AIU_DELIVER' || !isDeck()) return;
+    if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'AIU_DECK_PING') {
+      respond({ ok: isDeck(), deck: isDeck() });
+      return;
+    }
+    if (msg.type !== 'AIU_DELIVER' || !isDeck()) return;
     const item = msg.item || {};
     window.postMessage({
       type: 'AIU_DISCORD_CAPTURE',
