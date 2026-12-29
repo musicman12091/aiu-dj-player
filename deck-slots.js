@@ -9,12 +9,28 @@
   function inferTrackType(track) {
     if (track) {
       var s = track.source || track.trackType;
-      if (s === 'youtube' || s === 'file' || s === 'suno') return s;
+      if (s === 'placeholder' || s === 'youtube' || s === 'file' || s === 'suno') return s;
     }
     var uuid = (track && track.songUuid) || '';
     if (uuid.indexOf('yt-') === 0) return 'youtube';
     if (uuid.indexOf('file-') === 0) return 'file';
     return 'suno';
+  }
+
+  function parsePlaceholder(line) {
+    if (typeof line !== 'string' || /:\/\/|www\.|\b[\w.-]+\.[a-z]{2,}\//i.test(line)) return null;
+    const match = /^([^\s](?:.*\S)?) - (@[\p{L}\p{M}\p{N}_.-]+)$/u.exec(line);
+    return match ? { kind: 'placeholder', title: match[1], artist: match[2] } : null;
+  }
+
+  function formatActiveList(state) {
+    const rows = remainingPlaylist(state);
+    if (state.preCue) rows.unshift(state.preCue);
+    return rows.map(function (track) {
+      const artist = String(track.artist || '').trim();
+      const label = track.title + (artist ? ' - ' + (artist.startsWith('@') ? '' : '@') + artist : '');
+      return label + (track.originalUrl ? ' | ' + track.originalUrl : '');
+    }).join('\n');
   }
 
   function snapshot(track) {
@@ -23,7 +39,7 @@
     var ttype = inferTrackType(track);
     var defaultUrl = ttype === 'youtube' && track.youtubeId
       ? 'https://www.youtube.com/watch?v=' + track.youtubeId
-      : ttype === 'file'
+      : ttype === 'file' || ttype === 'placeholder'
       ? ''
       : (uuid ? 'https://suno.com/song/' + uuid : '');
     var dur = typeof track.durationSeconds === 'number' && isFinite(track.durationSeconds) && track.durationSeconds > 0
@@ -290,7 +306,7 @@
     if (!title) return '';
     var artist = String(track.artist || '').trim();
     var ttype = inferTrackType(track);
-    var url = ttype === 'file' ? '' : safeHttpUrl(track.canonicalUrl || track.url || track.originalUrl);
+    var url = ttype === 'file' || ttype === 'placeholder' ? '' : safeHttpUrl(track.canonicalUrl || track.url || track.originalUrl);
     var out = 'Now Playing: ' + title;
     if (artist) out += ' — ' + artist;
     if (url) out += ' | ' + url;
@@ -309,9 +325,9 @@
       var t = list[i];
       if (!t || typeof t !== 'object') continue;
       var ttype = inferTrackType(t);
-      var url = ttype === 'file' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
+      var url = ttype === 'file' || ttype === 'placeholder' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
       var clipId = null;
-      if (ttype !== 'file' && ttype !== 'youtube') {
+      if (ttype === 'suno') {
         clipId = extractUuid(t.clipId)
           || extractUuid(t.sunoId)
           || extractUuid(t.canonicalUrl)
@@ -350,7 +366,7 @@
       var title = String(t.title || '').trim() || 'Untitled';
       var artist = String(t.artist || '').trim();
       var ttype = inferTrackType(t);
-      var url = ttype === 'file' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
+      var url = ttype === 'file' || ttype === 'placeholder' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
       var line = (i + 1) + '. ' + title;
       if (artist) line += ' — ' + artist;
       if (url) line += ' | ' + url;
@@ -360,6 +376,8 @@
   }
 
   return {
+    parsePlaceholder: parsePlaceholder,
+    formatActiveList: formatActiveList,
     snapshot: snapshot,
     remainingPlaylist: remainingPlaylist,
     normalize: normalize,

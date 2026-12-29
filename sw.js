@@ -2,8 +2,8 @@
    Same-origin static files only, all paths relative to this file (./), so the
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
-// v6 (deck v5.1): Forged Obsidian & Kintsugi Gold overhaul, Chat-Share, Played Setlist / Suno Bridge.
-const CACHE = 'aiu-deck-shell-v7';
+// Studio v5.0. This origin also hosts other apps.
+const CACHE = 'aiu-deck-shell-v8';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 
@@ -17,7 +17,7 @@ const SHELL = [
   './submit.html',
   './submit-uploader.js',
   './theme.css',
-  './assets/obsidian-bg.webp',
+  './assets/castle-ice.webp',
   './deck-slots.js',
   './manifest.json',
   './icons/icon-192.png',
@@ -40,7 +40,7 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.filter(function (key) {
-        return key !== CACHE;
+        return key.startsWith("aiu-deck-shell-") && key !== CACHE;
       }).map(function (key) {
         return caches.delete(key);
       }));
@@ -72,11 +72,12 @@ self.addEventListener('fetch', function (event) {
       }
       return response;
     }).catch(function () {
-      return caches.match(request).then(function (hit) {
+      return caches.open(CACHE).then(async function (cache) {
+        const hit = await cache.match(request);
         if (hit) return hit;
         if (request.mode === 'navigate') {
-          if (url.pathname.slice(-11) === 'submit.html') return caches.match('./submit.html');
-          return caches.match('./index.html');
+          if (url.pathname.slice(-11) === 'submit.html') return cache.match('./submit.html');
+          return cache.match('./index.html');
         }
         return new Response('', { status: 504, statusText: 'Offline' });
       });

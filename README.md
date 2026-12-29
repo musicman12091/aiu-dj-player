@@ -4,7 +4,7 @@
 
 A single-page DJ deck for running live Suno listening parties from a phone or a desktop window (built for a Samsung Galaxy A57 and a Chrome window shared in Discord).
 
-Current version: **v4.1**
+Current version: **v5.0**
 
 **Guest request page:** https://musicman12091.github.io/aiu-dj-player/submit.html (needs the Worker)
 
@@ -15,8 +15,8 @@ Current version: **v4.1**
 | Song lookups | Free public services (Microlink, allorigins, corsproxy.io): roughly 12–25 short links a day | Your Worker, which follows `suno.com/s/…` links itself: no daily lookup cap worth worrying about |
 | Playback | Suno's embedded player. Auto-next waits for a tap when the length is unknown | Suno's embedded player, loaded straight into the iframe. Auto-next counts down `durationSeconds` from `/resolve`. Direct `/stream` and `cdn1.suno.ai` probes stay off (`STREAM_ENABLED` is false). The deck does not warn that a direct file could not play |
 | Install | Add to Home Screen / install as an app. `manifest.json` opens the deck; the shortcut opens guest requests | Same manifest and service worker. The worker API and Suno embeds are not cached |
-| Queue storage | This browser only | Saved to Cloudflare KV as well, so it survives cache clears and shows on other devices |
-| Guest requests | Not available | Guests send songs from `submit.html`; they land in your Pending tab with their name and note |
+| Queue storage | This browser only | This browser only |
+| Guest requests | Not available | Guests can submit through `submit.html`. This local deck does not poll for requests |
 
 The WebGL/canvas visualizer is gone. Queue, Pre-cue, and auto-next behavior are unchanged by that removal.
 
@@ -28,7 +28,7 @@ Deploy the Worker first: see [`worker/README.md`](worker/README.md). Then open t
 https://musicman12091.github.io/aiu-dj-player/#worker=https://aiu-dj-worker.musicman12091.workers.dev&key=<your host key>
 ```
 
-The deck and the guest page already use that Worker address when `#worker=` is missing. The deck saves a `#key=` on the phone and immediately wipes it from the address bar. Other devices can open the plain GitHub Pages URL to follow the queue read-only.
+The deck and the guest page already use that Worker address when `#worker=` is missing. The deck saves a `#key=` on the phone and immediately wipes it from the address bar.
 
 ## What it does
 
@@ -37,19 +37,15 @@ The deck and the guest page already use that Worker address when `#worker=` is m
   - **Pre-cue (Next):** the slot in front of the song that is playing. The next Playlist song is moved here and pre-loaded in a hidden Suno embed (no autoplay, so it stays silent). The deck shows that title the whole time something is playing.
   - **Auto-next countdown:** the deck owns switching: archive Now Playing to Played, promote Pre-cue, refill Pre-cue, navigate the Suno iframe, and request autoplay. Its clock estimates the end from `durationSeconds` plus a 6-second load allowance; it cannot read Suno's internal `ended`, pause, or seek events. Missing length now triggers up to four bounded lookup attempts and an explicit **Retry length** control, instead of a permanent stopped clock. Length arriving through queue sync also arms the current clock against this device's start time. Hold and Auto-next OFF preserve remaining time across delayed callbacks. Resume/reload starts a fresh clock. A slow short-link lookup cannot queue a second stale advance or override Hold.
   - **Embed autoplay:** after a host gesture, the deck navigates each new embed with `?autoplay=1` and delegates the autoplay permission. This requests playback; it cannot confirm that Suno started sound or bypass a browser refusal. If the browser blocks playback, use the Suno play control. Tests distinguish requesting autoplay from verified audible playback.
-  - **Playback status:** an expandable panel reports this device's clock/queue blocker and lets the host copy a diagnostic snapshot without the host key. The queue is shared across devices, but Play Next controls the device where it is pressed; it is not a remote PC transport command.
+  - **Playback status:** an expandable panel reports this device's clock/queue blocker and lets the host copy a diagnostic snapshot without the host key. The queue and Play Next are local to this browser.
   - **Auto-next On/Off** switch, remembered on the phone.
   - After a reload, a **▶ Resume** button brings back the last song. Nothing starts playing by itself.
-- **Fetch and Submit:** paste Suno song links, `suno.com/s/…` short links (with or without `https://`), bare song IDs, or a whole Discord message. Playlist links, cover-image links and duplicates are refused with a message. Song length shows on each card when known.
-- **Tabs**
-  - **Pending:** new links waiting for approval (⚡ Play Next / + Add Queue / ✕).
-  - **Playlist:** the running order (↑ ↓ / ▶ Play Now / ✕).
-  - **Played:** every song that played, with start times. **📋 Copy list** copies it for artist shoutouts.
-  - **Failed:** links that couldn't be looked up or played (↻ Retry / Open ↗ / ✕).
+- **Add to Playlist** accepts Suno and YouTube links, Discord pastes and local audio. Enter submits the text box. Shift+Enter adds a line.
+- **Playlist Maker** accepts one `Title - @Artist` per line. Use Link on a NEEDS LINK row or in Up Next to attach a song without changing the order. An unlinked title plays silently with a count-up clock until you press Play Next.
+- **Copy List** copies Up Next followed by the remaining queue in order. Played and Failed stay in the history drawer.
 - **Safety**
   - ✕ and Clear show a 5-second **Undo** bar.
   - ↻ Reload and ⚠ Failed need a second tap within 3 seconds.
-  - All buttons are at least 44 px, and pinch-to-zoom works.
   - Next looks a short link up *before* switching. If it's dead, the current song keeps playing.
 
 ## Install the deck
@@ -81,20 +77,13 @@ One screen, top to bottom on a phone. On a wide window the request form sits bes
 - **Guest requests: OPEN / PAUSED** (Pending tab) closes the inbox within seconds. Only a device with the host key can change it.
 - Unapproved requests the deck never picked up are deleted by Cloudflare after 3 days.
 
-## Queue sync (Worker)
+## Local queue
 
-- The deck saves to KV 6 seconds after the last change, so a burst of edits is one save, and never holds changes back more than 20 seconds. It also saves when you switch away from the browser.
-- Cloudflare's free plan allows **1,000 saves a day**, resetting at 6 pm Regina time. The header chip shows how many the deck has used. Each guest request also uses one or two. A four-hour party with a few dozen requests typically uses a quarter to a third of the allowance.
-- If saves are refused (limit reached, offline), the queue stays safe on the phone and the deck retries later.
-- Every 30 seconds, and whenever you come back to the tab, the deck checks for a newer saved queue from another device. The song playing on this phone is never interrupted by that.
-- Up to 500 songs are saved. If there are more, the oldest Played entries are left out first. Nothing waiting to play is ever dropped.
-- Saving needs the host key. Without it a device is read-only.
-- The first time a phone that already has a queue connects, its songs are merged into the saved queue, not replaced.
+The Local PC chip shows that the host deck stores its queue in this browser. The deck only contacts the Worker for Suno metadata. Reset clears local playback and list history.
 
 ## Where data lives
 
 - On the phone: browser local storage (queue, history, remembered lookups, Worker address, host key, and Auto-next). Different browsers, including an app's built-in browser, keep separate copies. An installed PWA keeps that same storage for its origin.
-- With the Worker: one copy of the queue in your Cloudflare KV namespace `AIU_QUEUE_KV`.
 
 ## Audio and Suno's terms
 

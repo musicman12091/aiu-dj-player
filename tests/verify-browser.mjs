@@ -199,6 +199,10 @@ async function onPaused(m) {
   try {
     if (url.startsWith(ORIGIN) || !/^https?:/i.test(url)) {
       await cdp.send('Fetch.continueRequest', { requestId: p.requestId }, m.sessionId);
+    } else if (url.startsWith('https://www.youtube.com/oembed?')) {
+      const title = url.includes('abcdefghijk') ? { title: 'oEmbed title' } : {};
+      await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
+        responseHeaders: cors, body: b64(JSON.stringify(title)) }, m.sessionId);
     } else if (/^https:\/\/suno\.com\/embed\//.test(url)) {
       embedLoads.push({ phase, url, at: Date.now() });
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
@@ -460,10 +464,10 @@ async function deckScenario(vp) {
   check(G, 'd3 Auto-Next defaults OFF (Pause on End) and toggle is visible',
     (await evaluate('window.__aiuDeck.autoNext() === false && document.getElementById("btnAutoToggle").getAttribute("aria-pressed") === "false" && window.__probe.visible(document.getElementById("btnAutoToggle")) && localStorage.getItem("aiu_auto_next_v2") === null')));
 
-  // (b) v5.1 broadcast header + (f) contrast on every tab
-  const hdrCheck = await evaluate('(() => { const h1 = document.querySelector("header h1"); const sub = document.querySelector("header .deck-brand-sub"); const onAir = document.getElementById("onAirPill"); const ov = document.getElementById("btnStageOverlay"); return { h1: h1 && h1.textContent.trim(), sub: sub && sub.textContent.trim(), onAir: onAir && onAir.textContent.trim(), hasOverlayBtn: !!ov }; })()');
-  check(G, 'b v5.1 header shows AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR + STAGE OVERLAY',
-    hdrCheck.h1 === 'AI: UNDERGROUND' && hdrCheck.sub === 'AFTERPARTY HOST DECK' && /ON AIR/i.test(hdrCheck.onAir || '') && hdrCheck.hasOverlayBtn, hdrCheck);
+  // (b) v5.0 broadcast header + (f) contrast on every tab
+  const hdrCheck = await evaluate('(() => { const h1 = document.querySelector("header h1"); const sub = document.querySelector("header .deck-brand-sub"); const onAir = document.getElementById("onAirPill"); const pill = document.getElementById("btnCopyList"); return { h1: h1 && h1.textContent.trim(), sub: sub && sub.textContent.trim(), onAir: onAir && onAir.textContent.trim(), hasCopyList: !!pill }; })()');
+  check(G, 'b v5.0 header shows AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR + Copy List',
+    hdrCheck.h1 === 'AI: UNDERGROUND' && hdrCheck.sub === 'AFTERPARTY HOST DECK' && /ON AIR/i.test(hdrCheck.onAir || '') && hdrCheck.hasCopyList, hdrCheck);
   const contrast = [];
   contrast.push(await evaluate('window.__probe.contrast()'));
   await evaluate('window.scrollTo(0, 0)');
@@ -658,6 +662,12 @@ async function hostDropperScenario(vp) {
   check(G, 'd1 switch Local Audio → YouTube stops/hides <audio> and Suno; YouTube iframe loads with enablejsapi=1 & loop=0',
     stYt.mode === 'youtube' && stYt.audioSrc === '' && stYt.audioHidden && stYt.audioPaused && /^https:\/\/www\.youtube\.com\/embed\/[A-Za-z0-9_-]{11}\?/.test(stYt.ytSrc) && /enablejsapi=1/.test(stYt.ytSrc) && /loop=0/.test(stYt.ytSrc) && !stYt.ytHidden && stYt.sunoSrc === 'about:blank' && stYt.sunoHidden && !stYt.extHidden && stYt.extText === 'YouTube ↗',
     stYt);
+
+  await click('#btnPauseResume');
+  const paused = await evaluate('document.getElementById("btnPauseResume").dataset.paused === "1"');
+  const pausedStage = await evaluate(stageExpr);
+  check(G, 'YouTube Pause keeps the frame URL', paused && pausedStage.ytSrc === stYt.ytSrc, pausedStage);
+  await click('#btnPauseResume');
 
   // Pause on End (Auto-Next OFF) on YouTube ended message -> pauses, does NOT advance
   const npBeforeYtEnd = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
@@ -906,10 +916,10 @@ async function submitScenario(vp) {
   const styles = await evaluate('(() => { const s = document.getElementById("upSend"); const c = document.getElementById("upClear"); const pick = (el) => { const cs = getComputedStyle(el); return { bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor, opacity: cs.opacity }; }; const off = pick(s); s.disabled = false; const on = pick(s); s.disabled = true; let focus = ""; for (const sh of document.styleSheets) { try { for (const r of sh.cssRules) if (r.selectorText === ".btn-send:focus-visible") focus = r.style.outline; } catch (e) {} } return { on, off, clear: pick(c), focus }; })()');
   const rgb = (c) => (c.match(/\d+/g) || []).slice(0, 3).map(Number);
   const offRatio = ratio(rgb(styles.off.color), rgb(styles.off.bg));
-  check(G, 'e12 Send #C81E3A/#FFFFFF + gold #F5C451 border/focus; disabled muted maroon #D4C2B8 (opacity 1); Clear dark maroon + #3B82F6 outline',
-    styles.on.bg === 'rgb(200, 30, 58)' && styles.on.color === 'rgb(255, 255, 255)' && styles.on.border === 'rgb(245, 196, 81)' && styles.on.opacity === '1' &&
-    styles.off.color === 'rgb(212, 194, 184)' && styles.off.opacity === '1' && offRatio >= 4.5 && /245, 196, 81|#f5c451/i.test(styles.focus) &&
-    styles.clear.border === 'rgb(59, 130, 246)' && styles.clear.bg === 'rgb(42, 11, 20)' && styles.clear.opacity === '1',
+  check(G, 'e12 Send #9E142B/#FFFFFF + accent #C5AAFF border/focus; disabled muted plum #D6CFE2 (opacity 1); Clear dark plum + #9984DC outline',
+    styles.on.bg === 'rgb(158, 20, 43)' && styles.on.color === 'rgb(255, 255, 255)' && styles.on.border === 'rgb(197, 170, 255)' && styles.on.opacity === '1' &&
+    styles.off.color === 'rgb(214, 207, 226)' && styles.off.opacity === '1' && offRatio >= 4.5 && /197, 170, 255|#c5aaff/i.test(styles.focus) &&
+    styles.clear.border === 'rgb(153, 132, 220)' && styles.clear.bg === 'rgb(43, 30, 92)' && styles.clear.opacity === '1',
     Object.assign({ disabledContrast: offRatio.toFixed(2) + ':1' }, styles));
 
   // (d) mocked live send: POST {worker}/submit, JSON, no host key
@@ -978,7 +988,7 @@ async function submitScenario(vp) {
 }
 
 
-// ---------- v5.1 Forged Obsidian & Kintsugi Gold + Chat-Share + Setlist/Suno Bridge + Stage Overlay ----------
+// ---------- v5.0 Studio + Chat-Share + Setlist/Suno Bridge ----------
 async function v51KintsugiScenario(vp) {
   const G = 'v51-kintsugi/' + vp;
   phase = G;
@@ -994,34 +1004,34 @@ async function v51KintsugiScenario(vp) {
   await sleep(600);
   await installProbes();
 
-  // (1) Verify CSS texture loads (HTTP 200, relative ./assets/obsidian-bg.webp), zero backdrop-filter, pointer-events:none on decorative SVGs
+  // (1) Verify CSS texture loads (HTTP 200, relative ./assets/castle-ice.webp), zero backdrop-filter, pointer-events:none on decorative SVGs
   const visualAudit = await evaluate(`(async () => {
     const bodyStyle = getComputedStyle(document.body);
     const hdrStyle = getComputedStyle(document.querySelector('header'));
     const bgImg = bodyStyle.backgroundImage || '';
-    const texRes = await fetch('./assets/obsidian-bg.webp');
+    const texRes = await fetch('./assets/castle-ice.webp');
     const svgs = [...document.querySelectorAll('svg.kintsugi-corner')];
     const svgBad = svgs.filter((s) => getComputedStyle(s).pointerEvents !== 'none' || s.getAttribute('aria-hidden') !== 'true');
     const copyIdleDisabled = document.getElementById('btnCopyChatLink').disabled;
     const swText = await (await fetch('./sw.js')).text();
     const badSub = (s) => s.includes('"/assets/') || s.includes("'/assets/") || s.includes('(/assets/'); const hasLeadingAssets = badSub(swText) || badSub(document.documentElement.innerHTML);
     return {
-      bgHasObsidian: bgImg.includes('obsidian-bg.webp'),
+      bgHasCastle: bgImg.includes('castle-ice.webp'),
       texStatus: texRes.status,
       texType: texRes.headers.get('content-type') || '',
       hdrBackdrop: hdrStyle.backdropFilter || hdrStyle.webkitBackdropFilter || 'none',
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV6: swText.includes('aiu-deck-shell-v7'),
-      swHasTex: swText.includes('./assets/obsidian-bg.webp'),
+      swHasV8: swText.includes('aiu-deck-shell-v8'),
+      swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 obsidian texture 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v7, 0 leading /assets/',
-    visualAudit.bgHasObsidian && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v8, 0 leading /assets/',
+    visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV6 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV8 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');
@@ -1051,7 +1061,7 @@ async function v51KintsugiScenario(vp) {
   writeFileSync(resolve(repo, 'scratch/after-v51/after-' + vp + '-export-disabled.png'), Buffer.from(expShot.data, 'base64'));
   await evaluate('document.getElementById("historyDrawer").open = false; true');
 
-  // (3) Seed Suno track + Local .mp3 track so we can test COPY CHAT LINK, PLAYED export/Suno bridge, and STAGE OVERLAY with live <audio>
+  // (3) Seed Suno track + Local .mp3 track so we can test COPY CHAT LINK, PLAYED export/Suno bridge and player identity with live <audio>
   const sunoUuid = '33333333-4444-4555-8666-777777777777';
   await evaluate(`(() => {
     const inp = document.getElementById('inputSunoUrl');
@@ -1069,7 +1079,7 @@ async function v51KintsugiScenario(vp) {
   await click('#btnAdvanceNext');
   await sleep(400);
 
-  // Test COPY CHAT LINK on Suno track: enabled, sets data-last-copied, flashes COPIED ✓ in 24k gold
+  // Test COPY CHAT LINK on Suno track: enabled, sets data-last-copied, flashes COPIED ✓ in accent
   await click('#btnCopyChatLink');
   await sleep(120);
   const copySuno = await evaluate(`(() => {
@@ -1142,45 +1152,22 @@ async function v51KintsugiScenario(vp) {
     fallbackToast === 'Local Suno Bridge extension not detected — setlist copied to clipboard', { toast: fallbackToast });
   await evaluate('document.getElementById("historyDrawer").open = false; true');
 
-  // (4) Test STAGE OVERLAY + HIDE RAIL + 0 mobile overflow + scoped Esc + live <audio> DOM identity preserved
-  await evaluate('window.__v51AudioRef = document.getElementById("nativeAudioPlayer"); window.__v51SunoRef = document.getElementById("sunoEmbedFrame"); true');
-  await click('#btnStageOverlay');
-  await sleep(250);
-  const overlayShot = await S('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(resolve(repo, 'scratch/after-v51/after-' + vp + '-overlay.png'), Buffer.from(overlayShot.data, 'base64'));
-  const overlayContrast = await evaluate('window.__probe.contrast()');
-
-  const overlayState = await evaluate(`(() => {
-    const on = document.body.classList.contains('stage-overlay');
-    const railHidden = document.body.classList.contains('overlay-rail-hidden');
-    const overflow = document.documentElement.scrollWidth - window.innerWidth;
-    const sameAudio = document.getElementById('nativeAudioPlayer') === window.__v51AudioRef;
-    const sameSuno = document.getElementById('sunoEmbedFrame') === window.__v51SunoRef;
-    return { on, railHidden, overflow, sameAudio, sameSuno };
-  })()`);
-  const mobileRailOk = vp === 'mobile' ? overlayState.railHidden === true : overlayState.railHidden === false;
-  check(G, 'v7 STAGE OVERLAY active, mobile defaults HIDE RAIL with 0 horizontal overflow, live playback DOM identity preserved',
-    overlayState.on && mobileRailOk && overlayState.overflow <= 0 && overlayState.sameAudio && overlayState.sameSuno, overlayState);
-
-  // Scoped Esc: while historyDrawer is open, Esc must NOT exit Stage Overlay
-  await evaluate('document.body.classList.remove("overlay-rail-hidden"); document.getElementById("historyDrawer").open = true; true');
+  // Exercise the same overflow, Esc and persistent-player checks in Studio.
+  await evaluate('window.__playerRefs = [...document.querySelectorAll("iframe, audio")]; true');
+  await click('#btnReset');
+  const modalContrast = await evaluate('window.__probe.contrast()');
+  const overflow = await evaluate('document.documentElement.scrollWidth - window.innerWidth');
+  check(G, 'v7 Studio has no horizontal overflow', overflow <= 0, { overflow });
   await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await sleep(100);
-  const stillOverlayWithDrawer = await evaluate('document.body.classList.contains("stage-overlay")');
-  await evaluate('document.getElementById("historyDrawer").open = false; if (document.activeElement) document.activeElement.blur(); true');
-  await S('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await sleep(150);
-  const exitedOnCleanEsc = await evaluate('!document.body.classList.contains("stage-overlay") && document.getElementById("nativeAudioPlayer") === window.__v51AudioRef');
-  check(G, 'v8 scoped Esc ignores open drawer and exits Stage Overlay cleanly when outside inputs/drawers, preserving <audio> DOM',
-    stillOverlayWithDrawer && exitedOnCleanEsc, { stillOverlayWithDrawer, exitedOnCleanEsc });
+  const intact = await evaluate('document.getElementById("resetModal").classList.contains("hidden") && window.__playerRefs.every(el => el === document.getElementById(el.id))');
+  check(G, 'v8 Escape closes Reset and preserves all player nodes', intact, { intact });
 
-  // Contrast audit across main, drawer, and overlay states
   const mainContrast = await evaluate('window.__probe.contrast()');
-  const allC = [mainContrast, drawerContrast, overlayContrast].reduce(
+  const allC = [mainContrast, drawerContrast, modalContrast].reduce(
     (a, c) => ({ checked: a.checked + c.checked, min: Math.min(a.min, c.min), minAt: c.min < a.min ? c.minAt : a.minAt, failures: a.failures.concat(c.failures) }),
     { checked: 0, min: 99, minAt: '', failures: [] }
   );
-  check(G, 'v9 WCAG AA >= 4.5:1 across kintsugi main, Played drawer, and Stage Overlay',
+  check(G, 'v9 WCAG AA >= 4.5:1 across kintsugi main, Played drawer, and Reset dialog',
     allC.failures.length === 0, { textNodesChecked: allC.checked, minRatio: allC.min, minAt: allC.minAt, failures: allC.failures.slice(0, 6) });
 
   // Clear played (tap twice) disables EXPORT SETLIST again; confirmed Reset + reload stays disabled
@@ -1202,32 +1189,76 @@ async function v51KintsugiScenario(vp) {
   check(G, 'e6 EXPORT SETLIST disabled after confirmed Reset and reload',
     expReset.played === 0 && expReset.disabled === true, expReset);
 
+  const beforeCards = workerCalls.length;
+  const beforeEmbeds = embedLoads.length;
+  await evaluate(`(() => {
+    const field = document.getElementById('inputSunoUrl');
+    field.value = 'First - @One\\nignore this\\nBad - Artist\\nSecond - @Two\\nThird - @Three';
+    field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    if (!window.__aiuDeck.autoNext()) document.getElementById('btnAutoToggle').click();
+    window.__cardIds = window.__aiuDeck.getState().tracks.map(t => t.id);
+    window.__refs = [...document.querySelectorAll('audio,iframe')];
+    return true;
+  })()`);
+  const cards = await evaluate(`window.__cardIds.length === 3 && document.querySelectorAll('[data-link-id]').length === 3 &&
+    document.getElementById('preCueArtist').textContent.includes('NEEDS LINK') &&
+    document.getElementById('sunoPreCueFrame').getAttribute('src') === 'about:blank'`);
+  check(G, 'multiline placeholders enter the queue and Up Next silently', cards, { cards });
+  await click('#btnAdvanceNext');
+  await until('document.getElementById("cardElapsed").textContent === "0:01"', 2500);
+  const silent = await evaluate(`window.__aiuDeck.player.mode === 'placeholder' && window.__aiuDeck.player.embedDeadline === 0 &&
+    window.__aiuDeck.getState().nowPlaying.id === window.__cardIds[0] && document.getElementById('btnMarkFailed').disabled &&
+    document.getElementById('cardTitle').textContent === 'First' && document.getElementById('cardElapsed').textContent === '0:01'`);
+  check(G, 'title card counts up with Auto-Next on, zero Worker or embed loads, Failed disabled',
+    silent && workerCalls.length === beforeCards && embedLoads.length === beforeEmbeds, { silent });
+  await evaluate(`(() => {
+    const form = document.querySelector('#queueListContainer form');
+    form.querySelector('input').value = 'https://youtu.be/abcdefghijk';
+    form.requestSubmit();
+    return true;
+  })()`);
+  await until('window.__aiuDeck.getState().tracks[2].title === "oEmbed title"', 2000);
+  const linked = await evaluate(`window.__aiuDeck.getState().tracks[2].id === window.__cardIds[2] &&
+    window.__aiuDeck.getState().tracks[2].trackType === 'youtube' && window.__aiuDeck.getState().tracks[2].title === 'oEmbed title'`);
+  check(G, 'inline YouTube URL keeps row ID and position, resolves title', linked, { linked });
+  await click('#btnAdvanceNext');
+  await click('#btnAdvanceNext');
+  const switched = await evaluate(`window.__aiuDeck.player.mode === 'youtube' && !window.__aiuDeck.player.embedTick &&
+    document.getElementById('titleCard').classList.contains('hidden') && window.__refs.every(el => el === document.getElementById(el.id))`);
+  check(G, 'manual Play Next tears down card timer without replacing any player', switched, { switched });
+  await click('#btnReset');
+  await click('#btnResetConfirm');
+  const stopped = await evaluate(`window.__aiuDeck.player.mode === null && !window.__aiuDeck.player.embedTick &&
+    window.__refs.every(el => el === document.getElementById(el.id) && (el.tagName !== 'IFRAME' || el.getAttribute('src') === 'about:blank'))`);
+  check(G, 'Reset stops all players in place', stopped, { stopped });
+
   const mine = errors.slice(errBefore);
   check(G, 'a 0 console errors / 0 page errors / 0 404s in v51KintsugiScenario', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
 }
 
 // ---------- palette matrix ----------
 function paletteMatrix() {
-  const surfaces = { '#14060A': 'surface-0', '#240A12': 'surface-1', '#330E1A': 'surface-2' };
+  const surfaces = { '#07050D': 'surface-0', '#0D0915': 'surface-1', '#191129': 'surface-2' };
   const rows = [];
   for (const [bg, name] of Object.entries(surfaces)) {
-    rows.push(['#F8F1E5 body text on ' + name, ratio(hex('#F8F1E5'), hex(bg)), 7]);
-    rows.push(['#D4C2B8 muted text on ' + name, ratio(hex('#D4C2B8'), hex(bg)), 4.5]);
-    rows.push(['#F5C451 gold on ' + name, ratio(hex('#F5C451'), hex(bg)), 4.5]);
-    rows.push(['#93C5FD link on ' + name, ratio(hex('#93C5FD'), hex(bg)), 4.5]);
-    rows.push(['#3B82F6 focus ring vs ' + name + ' (non-text)', ratio(hex('#3B82F6'), hex(bg)), 3]);
+    rows.push(['#F8F6FA body text on ' + name, ratio(hex('#F8F6FA'), hex(bg)), 7]);
+    rows.push(['#D6CFE2 muted text on ' + name, ratio(hex('#D6CFE2'), hex(bg)), 4.5]);
+    rows.push(['#C5AAFF accent on ' + name, ratio(hex('#C5AAFF'), hex(bg)), 4.5]);
+    rows.push(['#CEBCFF link on ' + name, ratio(hex('#CEBCFF'), hex(bg)), 4.5]);
+    rows.push(['#9984DC focus ring vs ' + name + ' (non-text)', ratio(hex('#9984DC'), hex(bg)), 3]);
   }
-  rows.push(['#FFFFFF on crimson #C81E3A', ratio(hex('#FFFFFF'), hex('#C81E3A')), 4.5]);
-  rows.push(['#FFFFFF on crimson hover #A3182F', ratio(hex('#FFFFFF'), hex('#A3182F')), 4.5]);
-  rows.push(['#FFFFFF on blue #2563EB', ratio(hex('#FFFFFF'), hex('#2563EB')), 4.5]);
-  rows.push(['#FFFFFF on blue hover #1D4ED8', ratio(hex('#FFFFFF'), hex('#1D4ED8')), 4.5]);
-  rows.push(['#14060A on gold #F5C451', ratio(hex('#14060A'), hex('#F5C451')), 4.5]);
-  rows.push(['#14060A on gold #EAB308', ratio(hex('#14060A'), hex('#EAB308')), 4.5]);
-  rows.push(['gold #F5C451 on surface-1 #240A12 (runtime pill)', ratio(hex('#F5C451'), hex('#240A12')), 4.5]);
-  rows.push(['v5.1 #FFFFFF on blood crimson core #9E0B1A', ratio(hex('#FFFFFF'), hex('#9E0B1A')), 6.1]);
-  rows.push(['v5.1 #FFFFFF on blood crimson top #B80D1E', ratio(hex('#FFFFFF'), hex('#B80D1E')), 6.1]);
-  rows.push(['v5.1 #040405 on 24k gold #D4AF37', ratio(hex('#040405'), hex('#D4AF37')), 4.5]);
-  rows.push(['v5.1 24k gold #F3D078 on obsidian #040405', ratio(hex('#F3D078'), hex('#040405')), 4.5]);
+  rows.push(['#FFFFFF on crimson #9E142B', ratio(hex('#FFFFFF'), hex('#9E142B')), 4.5]);
+  rows.push(['#FFFFFF on crimson hover #B11C38', ratio(hex('#FFFFFF'), hex('#B11C38')), 4.5]);
+  rows.push(['#FFFFFF on indigo #2B1E5C', ratio(hex('#FFFFFF'), hex('#2B1E5C')), 4.5]);
+  rows.push(['#FFFFFF on indigo hover #402B7B', ratio(hex('#FFFFFF'), hex('#402B7B')), 4.5]);
+  rows.push(['#07050D on accent #C5AAFF', ratio(hex('#07050D'), hex('#C5AAFF')), 4.5]);
+  rows.push(['#07050D on accent #A38ADA', ratio(hex('#07050D'), hex('#A38ADA')), 4.5]);
+  rows.push(['accent #C5AAFF on surface-1 #0D0915 (runtime pill)', ratio(hex('#C5AAFF'), hex('#0D0915')), 4.5]);
+  rows.push(['v5.0 #FFFFFF on blood crimson core #9E142B', ratio(hex('#FFFFFF'), hex('#9E142B')), 6.1]);
+  rows.push(['v5.0 #FFFFFF on blood crimson top #B11C38', ratio(hex('#FFFFFF'), hex('#B11C38')), 6.1]);
+  rows.push(['v5.0 #07050D on accent #9984DC', ratio(hex('#07050D'), hex('#9984DC')), 4.5]);
+  rows.push(['v5.0 accent #E8DEFF on obsidian #07050D', ratio(hex('#E8DEFF'), hex('#07050D')), 4.5]);
+  rows.push(['Indigo edge vs card', ratio(hex('#9984DC'), hex('#0D0915')), 3]);
   for (const [label, r, need] of rows) check('palette', label + ' = ' + r.toFixed(2) + ':1 (need ' + need + ')', r >= need);
 }
 

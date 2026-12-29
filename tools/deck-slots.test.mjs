@@ -365,3 +365,29 @@ test('v5.1 buildPlayedSunoPayload: resolved suno.com/s/... UUIDs, dedupe in play
     []
   );
 });
+
+test('title cards require one exact title and handle, never a URL', () => {
+  assert.deepEqual(slots.parsePlaceholder('Echo - @Artist'), { kind: 'placeholder', title: 'Echo', artist: '@Artist' });
+  for (const bad of ['noise', 'T - Artist', 'T-@Artist', 'T - @', 'T - @Artist note', 'https://bad.test - @A', 'youtu.be/abcdefghijk - @A']) {
+    assert.equal(slots.parsePlaceholder(bad), null, bad);
+  }
+});
+
+test('placeholder slots are distinct, copy in cue order and archive without invented links', () => {
+  const tracks = ['A', 'B', 'C'].map(id => ({
+    id, songUuid: 'placeholder-' + id, title: id, artist: '@dj', status: 'queued', trackType: 'placeholder'
+  }));
+  const state = slots.seal({ tracks });
+  assert.equal(state.preCue.originalUrl, '');
+  assert.equal(state.preCue.source, 'placeholder');
+  slots.swapToPreCue(state, 'B');
+  assert.equal(slots.formatActiveList(state), 'B - @dj\nA - @dj\nC - @dj');
+  slots.commitPlayed(state, state.tracks[0], 123);
+  assert.equal(slots.formatNowPlayingChatLine(state.nowPlaying), 'Now Playing: B — @dj');
+  assert.equal(slots.formatActiveList(state), 'A - @dj\nC - @dj');
+  slots.commitPlayed(state, state.tracks[1], 456);
+  assert.equal(state.tracks[0].status, 'played');
+  const payload = slots.buildPlayedSunoPayload([state.tracks[0]]);
+  assert.equal(payload.tracks[0].url, null);
+  assert.deepEqual(payload.sunoClipIds, []);
+});

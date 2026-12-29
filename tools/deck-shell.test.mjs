@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const indexHtml = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const submitHtml = await readFile(new URL('../submit.html', import.meta.url), 'utf8');
@@ -68,7 +68,7 @@ test('the deck links the manifest; both pages keep the Apple web-app metas and t
   // v4.2: the guest page has no manifest link, so installing it can't open the deck.
   assert.doesNotMatch(submitHtml, /rel="manifest"/);
   for (const html of [indexHtml, submitHtml]) {
-    assert.match(html, /<meta name="theme-color" content="#14060A"\s*\/?>/);
+    assert.match(html, /<meta name="theme-color" content="#07050D"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"\s*\/?>/);
     assert.match(html, /<meta name="apple-mobile-web-app-title" content="DJ Deck"\s*\/?>/);
@@ -83,8 +83,8 @@ test('manifest is a standalone portrait app with installable PNG icons', () => {
   assert.equal(manifest.scope, './');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.orientation, 'portrait');
-  assert.equal(manifest.background_color, '#14060A');
-  assert.equal(manifest.theme_color, '#14060A');
+  assert.equal(manifest.background_color, '#07050D');
+  assert.equal(manifest.theme_color, '#07050D');
   const anyIcons = manifest.icons.filter((icon) => icon.purpose === 'any');
   assert.deepEqual(anyIcons.map((icon) => icon.sizes).sort(), ['192x192', '512x512']);
   for (const icon of manifest.icons) {
@@ -115,7 +115,7 @@ test('service worker caches the app shell and leaves the Worker and Suno alone',
   }
 });
 
-test('v5.1: guest page stays locked down (no AIU/Underground); host deck carries AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR + Stage Overlay', () => {
+test('v5.0: guest page stays locked down (no AIU/Underground); host deck carries AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR', () => {
   const visibleBits = (html) => {
     const page = outsideCompiledCss(html).replace(/<script[\s\S]*?<\/script>/g, '');
     const text = page.replace(/<[^>]+>/g, ' ');
@@ -125,16 +125,16 @@ test('v5.1: guest page stays locked down (no AIU/Underground); host deck carries
   // Guest submit.html stays locked down with zero AIU/Underground branding
   assert.doesNotMatch(visibleBits(submitHtml), /aiu|aui|ai:\s*underground/i);
   assert.doesNotMatch(manifest.name + ' ' + manifest.short_name + ' ' + manifest.shortcuts.map((s) => s.name + ' ' + s.short_name).join(' '), /aiu|aui|underground/i);
-  // Host deck v5.1 broadcast header + new features
+  // Host deck v5.0 broadcast header + new features
   const deckPage = outsideCompiledCss(indexHtml);
   assert.match(deckPage, /AI: UNDERGROUND/);
   assert.match(deckPage, /AFTERPARTY HOST DECK/);
   assert.match(deckPage, /id="onAirPill"/);
-  assert.match(deckPage, /id="btnStageOverlay"/);
+  assert.match(deckPage, /id="btnCopyList"/);
   assert.match(deckPage, /id="btnCopyChatLink"/);
   assert.match(deckPage, /id="btnExportSetlist"/);
   assert.match(deckPage, /id="btnSendSunoPlaylist"/);
-  assert.match(deckPage, /url\("\.\/assets\/obsidian-bg\.webp"\)/);
+  assert.match(deckPage, /url\("\.\/assets\/castle-ice\.webp"\)/);
   assert.doesNotMatch(deckPage, /["'(]\/assets\//);
   assert.doesNotMatch(sw, /["'(]\/assets\//);
   assert.doesNotMatch(deckPage, /backdrop-blur/);
@@ -144,10 +144,10 @@ test('v5.1: guest page stays locked down (no AIU/Underground); host deck carries
   assert.match(indexHtml, /const STORAGE_KEY = 'aiu_a57_dj_deck_v2';/);
 });
 
-test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v7 + obsidian texture', () => {
+test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + castle backdrop', () => {
   for (const html of [indexHtml, submitHtml]) assert.match(html, /<link rel="stylesheet" href="\.\/theme\.css" \/>/);
   const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8');
-  for (const v of ['--surface-0: #14060A', '--surface-1: #240A12', '--surface-2: #330E1A', '--text: #F8F1E5', '--text-muted: #D4C2B8', '--crimson: #C81E3A', '--blue: #3B82F6', '--blue-strong: #2563EB', '--gold: #F5C451', '--gold-strong: #EAB308']) {
+  for (const v of ['--surface-0: #07050D', '--surface-1: #0D0915', '--surface-2: #191129', '--text: #F8F6FA', '--text-muted: #D6CFE2', '--crimson: #9E142B', '--indigo-edge: #9984DC', '--indigo: #2B1E5C', '--accent: #C5AAFF', '--accent-strong: #A38ADA']) {
     assert.ok(theme.includes(v), v);
   }
   assert.match(indexHtml, /id="btnReset"/);
@@ -156,8 +156,8 @@ test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v7 + obsi
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v7';/);
-  assert.match(sw, /\.\/assets\/obsidian-bg\.webp/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v8';/);
+  assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
 test('v4.2: guest page has no way back to the deck and no developer wording', () => {
@@ -177,9 +177,9 @@ test('v4.2: guest page has no way back to the deck and no developer wording', ()
   assert.match(submitHtml, /'Sent! Your track is in the queue\.'/);
   assert.match(submitHtml, /id="upSend" type="submit" class="btn-send"/);
   assert.match(submitHtml, /id="upClear" type="button" class="btn-clear"/);
-  assert.match(submitHtml, /\.btn-send \{[^}]*background: #C81E3A; color: #FFFFFF; border: 2px solid #F5C451;/);
-  assert.match(submitHtml, /\.btn-send:disabled \{[^}]*color: #D4C2B8;[^}]*opacity: 1;/);
-  assert.match(submitHtml, /\.btn-clear \{[^}]*border: 1px solid #3B82F6;/);
+  assert.match(submitHtml, /\.btn-send \{[^}]*background: #9E142B; color: #FFFFFF; border: 2px solid #C5AAFF;/);
+  assert.match(submitHtml, /\.btn-send:disabled \{[^}]*color: #D6CFE2;[^}]*opacity: 1;/);
+  assert.match(submitHtml, /\.btn-clear \{[^}]*border: 1px solid #9984DC;/);
   assert.match(uploader, /var LIVE = \{ suno: true, youtube: false, file: false \};/);
   assert.match(uploader, /Audio file uploads coming soon — paste a Suno link for now\./);
   assert.match(uploader, /YouTube links coming soon — paste a Suno link for now\./);
@@ -207,7 +207,7 @@ test('v4.3: host audio file dropper + YouTube player inside Suno card, mutual ex
   assert.match(page, /id="hostDropZone"/);
   assert.match(page, /id="inputHostAudioFiles"[^>]*multiple/);
   assert.match(page, /id="btnChooseAudio"[^>]*>\s*Drop or Choose Audio \(\.wav, \.ogg, \.mp3\)\s*<\/button>/);
-  assert.match(page, /placeholder="Paste Discord chat, Suno, or YouTube link\(s\)\.\.\."/);
+  assert.match(page, /placeholder="Paste Discord chat, Suno, YouTube or Title - @Artist"/);
   assert.doesNotMatch(page, /linkSubmitPage|standalone submit page/);
   assert.match(page, /id="youtubeWrap"/);
   assert.match(page, /id="youtubeEmbedFrame"/);
@@ -240,4 +240,43 @@ test('v5.0: local-only PC host deck — zero guest UI, zero Pending, zero KV syn
   assert.match(page, /function swapToUpNext/);
   assert.match(page, /data-action="swap-up-next"/);
   assert.match(page, /const LOOKUP_TIMEOUT_MS = 8000;/);
+});
+
+test('every installed shell path exists and activation only removes obsolete host shells', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const handlers = {};
+  const removed = [];
+  let installed;
+  const context = {
+    self: {
+      addEventListener: (name, fn) => { handlers[name] = fn; },
+      skipWaiting() {},
+      clients: { claim() {} }
+    },
+    caches: {
+      open: async () => ({ addAll: paths => { installed = paths; } }),
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
+      delete: key => removed.push(key)
+    }
+  };
+  runInNewContext(sw, context);
+  for (const name of ['install', 'activate']) {
+    let work;
+    handlers[name]({ waitUntil: task => { work = task; } });
+    await work;
+  }
+  assert.ok(installed.includes('./assets/castle-ice.webp'));
+  for (const path of installed) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
+  assert.deepEqual(removed, ['aiu-deck-shell-v7']);
+});
+
+test('Studio keeps exactly one of each persistent player and a multiline playlist input', () => {
+  for (const id of ['sunoEmbedFrame', 'sunoPreCueFrame', 'youtubeEmbedFrame', 'nativeAudioPlayer', 'btnCopyList']) {
+    assert.equal(indexHtml.split('id="' + id + '"').length, 2);
+  }
+  assert.match(indexHtml, /<textarea\s+id="inputSunoUrl"/);
+  assert.match(indexHtml, /const DECK_VERSION = '5.0'/);
+  const art = readFileSync(new URL('../assets/castle-ice.webp', import.meta.url));
+  assert.equal(art.subarray(8, 12).toString(), 'WEBP');
+  assert.ok(art.length <= 200000);
 });
