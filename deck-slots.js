@@ -54,7 +54,7 @@
     var tracks = state.tracks || [];
     for (var i = 0; i < tracks.length; i++) {
       var t = tracks[i];
-      if (!t || t.status !== 'queued') continue;
+      if (!t || t.status !== 'queued' || t.trackType === 'placeholder') continue;
       if (np && t.id === np.id) continue;
       out.push(t);
     }
@@ -104,7 +104,7 @@
     if (!cue || !cue.id) return false;
     if (np && cue.id === np.id) return false;
     var row = rowById(state, cue.id);
-    if (!row || row.status !== 'queued') return false;
+    if (!row || row.status !== 'queued' || row.trackType === 'placeholder') return false;
     if (np && cue.songUuid === np.songUuid && differentQueued(state, np, cue.id)) return false;
     return true;
   }
@@ -167,7 +167,7 @@
     }
     if (chosenIdx === -1) return { swapped: false, preCue: state.preCue || null, displaced: null };
     var chosen = state.tracks[chosenIdx];
-    if (chosen.status !== 'queued') return { swapped: false, preCue: state.preCue || null, displaced: null };
+    if (chosen.status !== 'queued' || chosen.trackType === 'placeholder') return { swapped: false, preCue: state.preCue || null, displaced: null };
     if (state.nowPlaying && state.nowPlaying.id === chosen.id) return { swapped: false, preCue: state.preCue || null, displaced: null };
     if (state.preCue && state.preCue.id === chosen.id) return { swapped: false, preCue: state.preCue, displaced: null };
 

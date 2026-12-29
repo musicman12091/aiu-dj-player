@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import vm from 'node:vm';
+const require=createRequire(import.meta.url), B=require('../broadcast-v6.js'), Slots=require('../deck-slots.js');
+const a={id:'a',songUuid:'11111111-1111-4111-8111-111111111111',status:'playing',title:'First',artist:'Artist',lyrics:'private host override'};
+const b={id:'b',songUuid:'yt-abcdefghijk',trackType:'youtube',status:'queued',title:'Second',artist:'B'};
+const c={id:'c',songUuid:'placeholder-c',trackType:'placeholder',status:'queued',title:'Pending',artist:'C'};
+const d={id:'d',songUuid:'22222222-2222-4222-8222-222222222222',status:'queued',title:'Guest',owner:'guest',subId:'sub:123',blurb:'private request'};
+const state=()=>({nowPlaying:{...a},preCue:{...d},tracks:[{...a},{...c},{...b},{...d}],submissionsOpen:true});
+test('stage snapshot prioritizes the armed cue, shows placeholders and never contains private request data',()=>{
+ const st=state(),result=B.snapshot(st,{seconds:3,running:true},{text:a.lyrics,pace:20,offset:0});
+ assert.equal(result.version,6);assert.deepEqual(result.upNext.map(t=>t.id),['d','c','b']);assert.equal(result.nowPlaying.title,'First');
+ assert.ok(!JSON.stringify(result).includes('private request'));assert.ok(!JSON.stringify(result).includes('sub:123'));assert.equal(result.lyrics.text,a.lyrics);
+});
+test('public queue preserves owner linkage for withdrawal but never exports host lyrics, private blurb or credentials',()=>{
+ const st=state(),out=B.workerPayload(st);assert.equal(out.data.deckVersion,'6.0');assert.equal(out.data.tracks.find(t=>t.id==='d').owner,'guest');assert.equal(out.data.tracks.find(t=>t.id==='d').subId,'sub:123');
+ assert.doesNotMatch(JSON.stringify(out),/private host override|private request|hostKey/);
+});
+test('placeholder remains visible but is never playable or a precue',()=>{
+ const st={tracks:[{...c},{...b}],nowPlaying:null,preCue:null};Slots.seal(st);assert.equal(st.preCue.id,'b');assert.deepEqual(Slots.remainingPlaylist(st).map(t=>t.id),['c']);assert.equal(Slots.swapToPreCue(st,'c').swapped,false);
+ const only={tracks:[{...c}],nowPlaying:null,preCue:null};Slots.seal(only);assert.equal(only.preCue,null);
+});
+test('public direct links are allowlisted and not created for placeholders or local files',()=>{
+ assert.equal(B.songLink(a),'https://suno.com/song/'+a.songUuid);assert.equal(B.songLink(b),'https://www.youtube.com/watch?v=abcdefghijk');assert.equal(B.songLink(c),'');assert.equal(B.songLink({songUuid:'file-a'}),'');assert.equal(B.url('javascript:alert(1)'),'');assert.equal(B.url('https://user:pass@example.com/a'),'');
+});
+test('publishing cap preserves active tracks before history',()=>{
+ const st=state();st.tracks.unshift(...Array.from({length:600},(_,i)=>({...a,id:'old'+i,status:'played',startedAt:i})));const tracks=B.workerPayload(st).data.tracks;assert.equal(tracks.length,500);assert.deepEqual(tracks.slice(0,4).map(t=>t.id),['a','c','b','d']);
+});
+test('stage 16:9 view has no host controls or playback and service worker assets are complete',()=>{
+ const f=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8');const html=f('stage.html');assert.doesNotMatch(html,/<(?:button|input|textarea|iframe|audio|form)\b/i);assert.match(f('broadcast.css'),/177\.7778vh/);assert.match(f('broadcast-v6.js'),/aiu_broadcast_v6/);
+ for(const file of ['stage.html','playlist.html','broadcast.css','broadcast-v6.js','stage.js','playlist.js'])assert.ok(f('sw.js').includes("'./"+file+"'"));
+ for(const page of ['index.html','stage.html','playlist.html']){for(const m of f(page).matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)){if(m[1].trim())new vm.Script(m[1]);}}
+ for(const file of ['broadcast-v6.js','stage.js','playlist.js','sw.js'])new vm.Script(f(file));
+});
+test('SW activation evicts only prior AIU shell caches, never unrelated origin caches',async()=>{
+ const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v6-broadcast-1','unrelated-app','aiu-audio-data'];
+ const context={self:{location:{origin:'https://example.test'},addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:()=>Promise.resolve()}},caches:{keys:async()=>keys,delete:async key=>deleted.push(key)},URL,Promise};vm.runInNewContext(code,context);
+ let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7']);
+});
+test('primary stage text contrast exceeds 7:1',()=>{const lum=h=>{const vals=h.match(/../g).map(x=>parseInt(x,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return vals[0]*.2126+vals[1]*.7152+vals[2]*.0722;};assert.ok((lum('f5f5fa')+.05)/(lum('14171e')+.05)>=7);assert.ok((lum('edf0f8')+.05)/(lum('0d0f15')+.05)>=7);});

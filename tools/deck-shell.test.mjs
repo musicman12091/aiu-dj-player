@@ -128,9 +128,9 @@ test('v5.1: guest page stays locked down (no AIU/Underground); host deck carries
   // Host deck v5.1 broadcast header + new features
   const deckPage = outsideCompiledCss(indexHtml);
   assert.match(deckPage, /AI: UNDERGROUND/);
-  assert.match(deckPage, /AFTERPARTY HOST DECK/);
-  assert.match(deckPage, /id="onAirPill"/);
-  assert.match(deckPage, /id="btnStageOverlay"/);
+  assert.match(deckPage, /BROADCAST CONTROL/);
+  assert.match(deckPage, /id="v6OpenStage"/);
+  assert.match(deckPage, /id="v6Side"/);
   assert.match(deckPage, /id="btnCopyChatLink"/);
   assert.match(deckPage, /id="btnExportSetlist"/);
   assert.match(deckPage, /id="btnSendSunoPlaylist"/);
@@ -156,7 +156,7 @@ test('v5.1: shared theme, reset modal, Auto-Next default OFF, sw cache v7 + obsi
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v7';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v6-broadcast-1';/);
   assert.match(sw, /\.\/assets\/obsidian-bg\.webp/);
 });
 
@@ -207,7 +207,7 @@ test('v4.3: host audio file dropper + YouTube player inside Suno card, mutual ex
   assert.match(page, /id="hostDropZone"/);
   assert.match(page, /id="inputHostAudioFiles"[^>]*multiple/);
   assert.match(page, /id="btnChooseAudio"[^>]*>\s*Drop or Choose Audio \(\.wav, \.ogg, \.mp3\)\s*<\/button>/);
-  assert.match(page, /placeholder="Paste Discord chat, Suno, or YouTube link\(s\)\.\.\."/);
+  assert.match(page, /placeholder="One URL or Title - @Artist per line"/);
   assert.doesNotMatch(page, /linkSubmitPage|standalone submit page/);
   assert.match(page, /id="youtubeWrap"/);
   assert.match(page, /id="youtubeEmbedFrame"/);

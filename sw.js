@@ -3,7 +3,7 @@
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
 // v6 (deck v5.1): Forged Obsidian & Kintsugi Gold overhaul, Chat-Share, Played Setlist / Suno Bridge.
-const CACHE = 'aiu-deck-shell-v7';
+const CACHE = 'aiu-deck-shell-v6-broadcast-1';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 
@@ -14,6 +14,12 @@ function networkOnly(url) {
 }
 const SHELL = [
   './index.html',
+  './stage.html',
+  './playlist.html',
+  './broadcast-v6.js',
+  './broadcast.css',
+  './stage.js',
+  './playlist.js',
   './submit.html',
   './submit-uploader.js',
   './theme.css',
@@ -40,7 +46,7 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.filter(function (key) {
-        return key !== CACHE;
+        return key.startsWith('aiu-deck-shell-') && key !== CACHE;
       }).map(function (key) {
         return caches.delete(key);
       }));
@@ -75,7 +81,7 @@ self.addEventListener('fetch', function (event) {
       return caches.match(request).then(function (hit) {
         if (hit) return hit;
         if (request.mode === 'navigate') {
-          if (url.pathname.slice(-11) === 'submit.html') return caches.match('./submit.html');
+          for (const page of ['submit.html','stage.html','playlist.html']) if (url.pathname.endsWith('/'+page)) return caches.match('./'+page);
           return caches.match('./index.html');
         }
         return new Response('', { status: 504, statusText: 'Offline' });
