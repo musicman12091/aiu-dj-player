@@ -1,0 +1,283 @@
+/* Two-window broadcast check: host deck -> viewer stage -> public playlist.
+   Worker traffic is answered by this repo's own worker/src/index.js over an in-memory KV, so the
+   pages are tested against the real Worker contract, not a hand-written mock. Suno pages, YouTube
+   and artwork are local fixtures. Nothing reaches a live service and no real audio is played.
+
+   Needs Playwright. Run through tests/run-browser-verify.sh, or by hand:
+     node tests/static-server.mjs 8766 &
+     node tests/verify-broadcast-v6.cjs            (CHROME=/path/to/chrome and PORT=8766 are optional) */
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const { readFileSync, mkdirSync, existsSync } = require('node:fs');
+const { join } = require('node:path');
+
+const REPO = join(__dirname, '..');
+const PORT = Number(process.env.PORT) || 8766;
+const BASE = 'http://127.0.0.1:' + PORT + '/aiu-dj-player/';
+const SHOTS = join(REPO, 'scratch');
+const KEY = 'test-host-key-not-a-secret';
+const A = '11111111-1111-4111-8111-111111111111', B2 = '22222222-2222-4222-8222-222222222222';
+const C = '33333333-3333-4333-8333-333333333333', D = '44444444-4444-4444-8444-444444444444';
+const YT = 'dQw4w9WgXcQ';
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const passed = [];
+const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
+
+async function loadWorker() {
+  // Cloudflare Workers add crypto.subtle.timingSafeEqual; Node does not.
+  if (typeof crypto.subtle.timingSafeEqual !== 'function') {
+    crypto.subtle.timingSafeEqual = (a, b) => {
+      const x = new Uint8Array(a.buffer || a), y = new Uint8Array(b.buffer || b);
+      if (x.length !== y.length) return false;
+      let d = 0;
+      for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+      return d === 0;
+    };
+  }
+  const source = readFileSync(join(REPO, 'worker/src/index.js'), 'utf8');
+  const worker = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).default;
+  const ops = { get: 0, put: 0, list: 0, delete: 0 };
+  const m = new Map();
+  const kv = {
+    m,
+    async get(k, type) { ops.get++; if (!m.has(k)) return null; const v = m.get(k); return type === 'json' ? JSON.parse(v) : v; },
+    async put(k, value) { ops.put++; m.set(k, value); },
+    async delete(k) { ops.delete++; m.delete(k); },
+    async list({ prefix }) { ops.list++; return { keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true, cursor: '' }; }
+  };
+  const env = { AIU_QUEUE_KV: kv, AIU_HOST_KEY: KEY, TEST_SUNO_ORIGIN: 'https://suno-fixture.invalid', SUBMIT_GAP_SECONDS: '0' };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input && input.url ? input.url : input));
+    if (u.origin !== 'https://suno-fixture.invalid') return realFetch(input, init);
+    const hit = u.pathname.match(/\/(?:embed|song)\/([0-9a-f-]{36})/i);
+    if (!hit) return new Response('not found', { status: 404 });
+    return new Response('<html><head><title>Track ' + hit[1].slice(0, 4) + ' | Suno</title><meta property="og:title" content="Track ' + hit[1].slice(0, 4) + '"></head><body><script>' +
+      JSON.stringify({ id: hit[1], duration: 90 }) + '</script></body></html>', { headers: { 'Content-Type': 'text/html' } });
+  };
+  const call = async (path, body) => {
+    const res = await worker.fetch(new Request('https://worker.invalid' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env, {});
+    return { status: res.status, body: await res.json() };
+  };
+  return { worker, env, kv, ops, call };
+}
+
+(async () => {
+  const W = await loadWorker();
+  // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
+  const args = ['--no-sandbox', '--disable-dev-shm-usage'];
+  const chrome = process.env.CHROME && existsSync(process.env.CHROME) ? process.env.CHROME : undefined;
+  const browser = await chromium.launch({ executablePath: chrome, headless: true, args })
+    .catch(() => chromium.launch({ channel: 'chrome', headless: true, args }));
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    const errors = [], calls = [];
+    ctx.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
+    await ctx.route('**/*', async (route) => {
+      const req = route.request(), u = new URL(req.url());
+      if (u.hostname === '127.0.0.1') return route.continue();
+      if (u.hostname.endsWith('workers.dev')) {
+        const headers = {};
+        for (const [k, v] of Object.entries(await req.allHeaders())) if (!k.startsWith(':')) headers[k] = v;
+        const init = { method: req.method(), headers };
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method())) init.body = req.postData() || '';
+        const res = await W.worker.fetch(new Request(req.url(), init), W.env, {});
+        const from = ((req.frame() && req.frame().url()) || '').replace(BASE, '').split('?')[0] || 'index.html';
+        calls.push({ from, method: req.method(), path: u.pathname, search: u.search, status: res.status, key: !!headers['x-aiu-host-key'] });
+        return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
+      }
+      if (u.hostname.includes('youtube.com') && u.pathname.startsWith('/oembed')) return route.fulfill({ status: 200, json: {}, headers: { 'access-control-allow-origin': '*' } });
+      if (u.hostname.includes('youtube.com')) return route.fulfill({ contentType: 'text/html', body: '<script>window.commands=[];addEventListener("message",e=>{commands.push(e.data)})</script>' });
+      if (/\.(jpe?g|png|webp)$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+      return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><p>Provider fixture (test only)</p>' });
+    });
+
+    const host = await ctx.newPage();
+    await host.goto(BASE);
+    await host.waitForFunction(() => !!window.__aiuDeck);
+    const state = () => host.evaluate(() => window.__aiuDeck.getState());
+    const frameSrc = (id) => host.locator('#' + id).getAttribute('src');
+
+    // ---- ingest: the deck's own multi-line handler; a title card is cue-able, as on main
+    await host.locator('#inputSunoUrl').fill(['Pending title - @Artist', 'https://suno.com/song/' + A, 'https://www.youtube.com/watch?v=' + YT, 'https://suno.com/song/' + B2].join('\n'));
+    await host.locator('#btnFetchAndSubmit').click();
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 4);
+    let st = await state();
+    assert.equal(st.tracks[0].trackType, 'placeholder');
+    assert.equal(st.preCue.id, st.tracks[0].id, 'first row is the pre-cue, title card included');
+    assert.equal(await host.locator('#v6CueWrap').isHidden(), true, 'title cards use the deck Link editor, not the v6 inline editor');
+    await host.locator('#cueLink input').fill('https://suno.com/song/' + D);
+    await host.locator('#cueLink button').click();
+    await host.waitForFunction((d) => window.__aiuDeck.getState().tracks[0].songUuid === d, D);
+    assert.equal((await state()).tracks[0].trackType, 'suno');
+    assert.equal(await host.locator('#v6CueWrap').isVisible(), true);
+    ok('multi-line ingest, title card pre-cue and Link editor (main behaviour kept)');
+
+    // ---- inline edit on a linked row
+    const rowB = host.locator('.playlist-row').filter({ hasText: 'Track 2222' }).first();
+    await rowB.getByRole('textbox', { name: /^Title for/ }).fill('Host renamed');
+    await rowB.getByRole('textbox', { name: /^Title for/ }).press('Tab');
+    await host.waitForFunction((b) => window.__aiuDeck.getState().tracks.find((t) => t.songUuid === b).title === 'Host renamed', B2);
+    ok('inline title edit');
+
+    // ---- Suno playlist link: today's Worker refuses it, the line is kept for later
+    await host.locator('#inputSunoUrl').fill('https://suno.com/playlist/55555555-5555-4555-8555-555555555555');
+    await host.locator('#btnFetchAndSubmit').click();
+    await host.waitForFunction(() => !document.querySelector('#btnFetchAndSubmit').disabled && /playlist/.test(document.querySelector('#inputSunoUrl').value));
+    assert.equal(calls.filter((c) => c.path === '/resolve' && c.search.includes('playlist')).pop().status, 400);
+    assert.equal((await state()).tracks.length, 4);
+    await host.locator('#inputSunoUrl').fill('');
+    ok('playlist link rejected by the real Worker and retained');
+
+    // ---- play + viewer stage
+    await host.locator('#btnAdvanceNext').click();
+    await host.waitForFunction((d) => document.querySelector('#sunoEmbedFrame').src.includes(d), D);
+    const popup = ctx.waitForEvent('page');
+    await host.locator('#v6OpenStage').click();
+    const stage = await popup;
+    await stage.waitForLoadState();
+    await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent !== 'No track loaded');
+    assert.equal(await stage.locator('button,input,textarea,audio,iframe,canvas,video,form').count(), 0);
+    await host.locator('#v6Title').fill('Live title override');
+    await host.locator('#v6Lyrics').fill('Line one\nLine two\nLine three');
+    await host.locator('#v6Apply').click();
+    await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent === 'Live title override');
+    assert.match(await stage.locator('#stageLyrics').textContent(), /Line two/);
+    await stage.setViewportSize({ width: 1280, height: 720 });
+    const box = await stage.locator('.stage-canvas').boundingBox();
+    assert.ok(Math.abs(box.width / box.height - 16 / 9) < 0.01 && Math.round(box.width) === 1280, '16:9 at 1280x720');
+    mkdirSync(SHOTS, { recursive: true });
+    await stage.screenshot({ path: join(SHOTS, 'v6-stage-1280x720.png') });
+    await stage.setViewportSize({ width: 412, height: 915 });
+    await sleep(300);
+    const phone = await stage.evaluate(() => ({
+      lyricPx: parseFloat(getComputedStyle(document.querySelector('#stageLyrics')).fontSize),
+      titlePx: parseFloat(getComputedStyle(document.querySelector('#stageTitle')).fontSize),
+      railPx: parseFloat(getComputedStyle(document.querySelector('.stage-next b') || document.querySelector('.stage-empty')).fontSize),
+      sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight, iw: innerWidth, ih: innerHeight
+    }));
+    assert.ok(phone.lyricPx >= 14 && phone.titlePx >= 22 && phone.railPx >= 13, 'stage text readable on a phone: ' + JSON.stringify(phone));
+    assert.ok(phone.sw <= phone.iw && phone.sh <= phone.ih, 'no stage overflow on a phone');
+    await stage.screenshot({ path: join(SHOTS, 'v6-stage-412x915.png') });
+    await stage.setViewportSize({ width: 1280, height: 720 });
+    ok('stage sync, lyrics, 16:9 desktop and readable portrait');
+
+    // ---- connect: a rejected key must not go live, must not be stored, must not start polling
+    await host.locator('#v6Key').fill('wrong-key');
+    await host.locator('#v6Connect').click();
+    await host.waitForFunction(() => /Not published/.test(document.querySelector('#v6LiveStatus').textContent));
+    assert.match(await host.locator('#v6LiveStatus').textContent(), /unauthorized/);
+    assert.equal((await host.locator('#v6Connect').textContent()).trim(), 'Connect & publish');
+    assert.equal(await host.locator('#syncChip').textContent(), 'Local PC');
+    assert.notEqual(await host.evaluate(() => localStorage.getItem('aiu_host_key')), 'wrong-key');
+    assert.equal(calls.filter((c) => c.path.startsWith('/inbox')).length, 0);
+    ok('wrong host key: stays local, key not kept, no inbox polling');
+
+    await host.locator('#v6Key').fill(KEY);
+    await host.locator('#v6Connect').click();
+    await host.waitForFunction(() => /Live set published/.test(document.querySelector('#v6LiveStatus').textContent));
+    assert.equal((await host.locator('#v6Connect').textContent()).trim(), 'Disconnect');
+    let stored = JSON.parse(W.kv.m.get('queue:v1'));
+    assert.equal(stored.data.deckVersion, '6.0');
+    assert.equal(stored.data.tracks.length, 4);
+    assert.ok(!JSON.stringify(stored).includes('Line one') && !JSON.stringify(stored).includes(KEY), 'no lyrics or key in the public store');
+    ok('connect publishes the set; lyrics and key stay private');
+
+    // ---- guest request through the real Worker -> Bot Inbox -> Play Next -> publish, then ack
+    await host.waitForFunction(() => /pending/.test(document.querySelector('#v6InboxStatus').textContent));
+    const sub = await W.call('/submit', { url: 'https://suno.com/song/' + C, name: 'Guest', pin: '1234', blurb: 'private note' });
+    assert.equal(sub.body.ok, true);
+    await host.locator('#v6RefreshInbox').click();
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('Track 3333'));
+    await host.locator('#v6InboxList').getByRole('button', { name: 'Play Next' }).click();
+    await host.waitForFunction((c) => { const s = window.__aiuDeck.getState(); return s.preCue && s.preCue.songUuid === c; }, C);
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('No pending'));
+    stored = JSON.parse(W.kv.m.get('queue:v1'));
+    const guest = stored.data.tracks.find((t) => t.songUuid === C);
+    assert.ok(guest && guest.owner === 'guest' && guest.subId === sub.body.id);
+    assert.ok(!JSON.stringify(stored).includes('private note'));
+    assert.ok(![...W.kv.m.keys()].some((k) => k.startsWith('sub:')), 'request removed after ack');
+    assert.deepEqual(calls.filter((c) => c.method === 'POST').slice(-2).map((c) => c.path), ['/queue', '/inbox/ack']);
+    ok('inbox accept publishes before ack');
+
+    // ---- the scheduled inbox poll asks ?since= and costs no KV listing when nothing is new
+    const listsBefore = W.ops.list, inboxBefore = calls.filter((c) => c.path === '/inbox').length;
+    for (let i = 0; i < 46 && calls.filter((c) => c.path === '/inbox').length === inboxBefore; i++) await sleep(500);
+    const quick = calls.filter((c) => c.path === '/inbox').slice(inboxBefore);
+    assert.ok(quick.length >= 1, 'a scheduled inbox poll ran');
+    assert.ok(quick.every((c) => /^\?since=\d+$/.test(c.search)), 'scheduled polls carry ?since=: ' + JSON.stringify(quick));
+    assert.equal(W.ops.list, listsBefore, 'no KV list for an idle inbox');
+    // ...and a new request still shows up on the next scheduled poll
+    const sub2 = await W.call('/submit', { url: 'https://suno.com/song/99999999-9999-4999-8999-999999999999', name: 'Guest', pin: '1234' });
+    assert.equal(sub2.body.ok, true);
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('Track 9999'), null, { timeout: 30000 });
+    await host.locator('#v6InboxList').getByRole('button', { name: 'Reject' }).click();
+    await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('No pending'));
+    ok('inbox polling is quiet when idle and still catches new requests');
+
+    // ---- public playlist: one GET /queue per poll, no key
+    const listener = await ctx.newPage();
+    await listener.goto(BASE + 'playlist.html');
+    await listener.waitForFunction(() => document.querySelector('#publicNow').textContent.includes('Live title override'));
+    assert.ok(await listener.getByRole('link', { name: /Open in Suno/ }).count());
+    assert.match(await listener.locator('#publicNext article').first().textContent(), /Track 3333/, 'pre-cue is first in Up Next');
+    const fromPlaylist = calls.filter((c) => c.from === 'playlist.html');
+    assert.ok(fromPlaylist.length >= 1 && fromPlaylist.every((c) => c.method === 'GET' && c.path === '/queue' && !c.key), JSON.stringify(fromPlaylist));
+    await listener.setViewportSize({ width: 412, height: 915 });
+    assert.ok(await listener.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await listener.screenshot({ path: join(SHOTS, 'v6-playlist-412x915.png'), fullPage: true });
+    ok('public playlist from a single /queue read');
+
+    // ---- YouTube frame rules
+    await host.bringToFront();
+    const yt = host.locator('.playlist-row').filter({ hasText: 'YouTube' }).first();
+    await yt.getByRole('button', { name: 'Play Now' }).click();
+    await host.waitForFunction(() => document.querySelector('#youtubeEmbedFrame').src.includes('enablejsapi=1'));
+    assert.equal(await frameSrc('sunoEmbedFrame'), 'about:blank', 'switching source blanks the Suno frame');
+    const playingSrc = await frameSrc('youtubeEmbedFrame');
+    const ytFrame = () => host.frames().find((f) => f.url().includes('youtube.com/embed/'));
+    // Wait for the player document itself (not the blank frame it replaces) before sending commands.
+    for (let i = 0; i < 50 && !ytFrame(); i++) await sleep(100);
+    // Timer polling: a frame in a tab that is not in front gets no animation frames.
+    await ytFrame().waitForFunction(() => Array.isArray(window.commands), null, { polling: 100 });
+    await host.locator('#btnPauseResume').click();
+    await ytFrame().waitForFunction(() => window.commands.some((x) => String(x).includes('pauseVideo')), null, { polling: 100 });
+    assert.equal(await frameSrc('youtubeEmbedFrame'), playingSrc, 'Pause keeps the frame');
+    await host.locator('#btnPauseResume').click();
+    await ytFrame().waitForFunction(() => window.commands.some((x) => String(x).includes('playVideo')), null, { polling: 100 });
+    const np = (await state()).nowPlaying.id;
+    await host.evaluate(() => window.postMessage(JSON.stringify({ event: 'onStateChange', info: 0 }), '*'));
+    await sleep(250);
+    assert.equal(await frameSrc('youtubeEmbedFrame'), playingSrc, 'an ENDED message not sent by the player frame is ignored');
+    await ytFrame().evaluate(() => parent.postMessage(JSON.stringify({ event: 'onStateChange', info: 0 }), '*'));
+    await host.waitForFunction(() => window.__aiuDeck.player.embedEnded === true);
+    const endedSrc = await frameSrc('youtubeEmbedFrame');
+    assert.ok(/autoplay=0/.test(endedSrc) && /stopped=/.test(endedSrc) && endedSrc !== 'about:blank', 'track end re-mounts paused, not blank: ' + endedSrc);
+    assert.equal((await state()).nowPlaying.id, np, 'Auto-Next OFF: no advance');
+    await host.locator('#btnStopBroadcast').click();
+    await host.waitForFunction(() => document.querySelector('#youtubeEmbedFrame').getAttribute('src') === 'about:blank');
+    await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent === 'No track loaded');
+    ok('YouTube: Pause by postMessage, end re-mounts paused, Stop blanks');
+
+    // ---- Reset blanks both frames and publishes the empty set
+    await host.locator('#btnAdvanceNext').click();
+    await host.waitForFunction(() => document.querySelector('#sunoEmbedFrame').getAttribute('src') !== 'about:blank');
+    await host.locator('#btnReset').click();
+    await host.locator('#btnResetConfirm').click();
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 0);
+    assert.equal(await frameSrc('sunoEmbedFrame'), 'about:blank');
+    assert.equal(await frameSrc('youtubeEmbedFrame'), 'about:blank');
+    for (let i = 0; i < 30 && JSON.parse(W.kv.m.get('queue:v1')).data.tracks.length; i++) await sleep(500);
+    assert.equal(JSON.parse(W.kv.m.get('queue:v1')).data.tracks.length, 0);
+    ok('Reset blanks players and publishes the empty set');
+
+    await host.setViewportSize({ width: 1280, height: 720 });
+    await host.screenshot({ path: join(SHOTS, 'v6-host-1280x720.png'), fullPage: true });
+    assert.deepEqual(errors, []);
+    ok('no page errors');
+    console.log('SUMMARY v6 broadcast: ' + passed.length + ' groups passed (screenshots in scratch/)');
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => { console.error(e); console.log('FAIL v6 broadcast'); process.exitCode = 1; });

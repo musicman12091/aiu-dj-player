@@ -212,7 +212,9 @@ async function onPaused(m) {
       embedLoads.push({ phase, url, at: Date.now() });
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
-        body: b64('<!doctype html><title>YouTube embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub youtube</body>') }, m.sessionId);
+        // The stub answers a test ping with the player's own ENDED event, so the deck receives it
+        // from the real iframe window and the YouTube origin, exactly as in production.
+        body: b64('<!doctype html><title>YouTube embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub youtube<script>addEventListener("message",function(e){if(e.data==="aiu-test-ended")parent.postMessage(JSON.stringify({event:"onStateChange",info:0}),"*")})</script></body>') }, m.sessionId);
     } else if (/^https:\/\/(?:cdn2\.suno\.ai\/image_|i\.ytimg\.com\/vi\/)/.test(url)) {
       const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
@@ -268,6 +270,18 @@ async function setupPage() {
   });
 }
 const S = (mth, prm) => cdp.send(mth, prm, sid);
+
+// Ask the stubbed YouTube frame to report ENDED. The frame may still be loading, so ping it
+// until the deck reacts (or about two seconds pass).
+async function ytFrameEnded(fromId) {
+  for (let i = 0; i < 20; i++) {
+    await evaluate('(() => { const f = document.getElementById("youtubeEmbedFrame"); if (f && f.contentWindow) f.contentWindow.postMessage("aiu-test-ended", "*"); return true; })()');
+    await sleep(100);
+    const st = await evaluate('({ np: (window.__aiuDeck.getState().nowPlaying || {}).id || null, ended: !!window.__aiuDeck.player.embedEnded })');
+    if (fromId ? st.np !== fromId : st.ended) break;
+  }
+  await sleep(150);
+}
 
 async function evaluate(expr) {
   const r = await S('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
@@ -466,8 +480,8 @@ async function deckScenario(vp) {
 
   // (b) v5.0 broadcast header + (f) contrast on every tab
   const hdrCheck = await evaluate('(() => { const h1 = document.querySelector("header h1"); const sub = document.querySelector("header .deck-brand-sub"); const onAir = document.getElementById("onAirPill"); const pill = document.getElementById("btnCopyList"); return { h1: h1 && h1.textContent.trim(), sub: sub && sub.textContent.trim(), onAir: onAir && onAir.textContent.trim(), hasCopyList: !!pill }; })()');
-  check(G, 'b v5.0 header shows AI: UNDERGROUND + AFTERPARTY HOST DECK + ON AIR + Copy List',
-    hdrCheck.h1 === 'AI: UNDERGROUND' && hdrCheck.sub === 'AFTERPARTY HOST DECK' && /ON AIR/i.test(hdrCheck.onAir || '') && hdrCheck.hasCopyList, hdrCheck);
+  check(G, 'b v6.0 header shows AI: UNDERGROUND + BROADCAST CONTROL + ON AIR + Copy List',
+    hdrCheck.h1 === 'AI: UNDERGROUND' && hdrCheck.sub === 'BROADCAST CONTROL' && /ON AIR/i.test(hdrCheck.onAir || '') && hdrCheck.hasCopyList, hdrCheck);
   const contrast = [];
   contrast.push(await evaluate('window.__probe.contrast()'));
   await evaluate('window.scrollTo(0, 0)');
@@ -672,7 +686,11 @@ async function hostDropperScenario(vp) {
   // Pause on End (Auto-Next OFF) on YouTube ended message -> pauses, does NOT advance
   const npBeforeYtEnd = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
   await evaluate('(() => { window.postMessage(JSON.stringify({ event: "onStateChange", info: 0 }), location.origin); return true; })()');
-  await sleep(250);
+  await sleep(150);
+  const spoofed = await evaluate('({ np: window.__aiuDeck.getState().nowPlaying.id, ended: !!window.__aiuDeck.player.embedEnded, ytSrc: document.getElementById("youtubeEmbedFrame").getAttribute("src") })');
+  check(G, 'd2a YouTube ENDED spoofed from the page itself (not the player frame) is ignored',
+    spoofed.np === npBeforeYtEnd && !spoofed.ended && /autoplay=1/.test(spoofed.ytSrc), spoofed);
+  await ytFrameEnded();
   const afterYtPause = await evaluate('({ np: window.__aiuDeck.getState().nowPlaying.id, ended: !!window.__aiuDeck.player.embedEnded, reason: window.__aiuDeck.player.endedReason, ytSrc: document.getElementById("youtubeEmbedFrame").getAttribute("src") })');
   check(G, 'd2 Auto-Next OFF: YouTube ENDED (info: 0) pauses without advancing or replaying',
     afterYtPause.np === npBeforeYtEnd && afterYtPause.ended && afterYtPause.reason === 'pause-on-end' && /autoplay=0/.test(afterYtPause.ytSrc), afterYtPause);
@@ -681,8 +699,7 @@ async function hostDropperScenario(vp) {
   await click('#btnAutoToggle');
   await playByType('youtube');
   const npBeforeYtAuto = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
-  await evaluate('(() => { window.postMessage(JSON.stringify({ event: "onStateChange", info: 0 }), location.origin); return true; })()');
-  await sleep(350);
+  await ytFrameEnded(npBeforeYtAuto);
   const npAfterYtAuto = await evaluate('window.__aiuDeck.getState().nowPlaying.id');
   check(G, 'd3 Auto-Next ON: YouTube ENDED (info: 0) advances to the next queued track',
     !!npAfterYtAuto && npAfterYtAuto !== npBeforeYtAuto, { before: npBeforeYtAuto, after: npAfterYtAuto });
@@ -1023,15 +1040,15 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV8: swText.includes('aiu-deck-shell-v8'),
+      swHasV9: swText.includes('aiu-deck-shell-v9'),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v8, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v9, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV8 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV9 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');
@@ -1263,7 +1280,9 @@ function paletteMatrix() {
 }
 
 // ---------- main ----------
-const hardStop = setTimeout(() => { console.log('HARD STOP at 89s'); shutdown(124); }, 89000);
+// Default 90s; slower machines can raise it with VERIFY_TIMEOUT_S (run-browser-verify.sh passes it on).
+const LIMIT_S = Number(process.env.VERIFY_TIMEOUT_S) > 0 ? Number(process.env.VERIFY_TIMEOUT_S) : 90;
+const hardStop = setTimeout(() => { console.log('HARD STOP at ' + (LIMIT_S - 1) + 's'); shutdown(124); }, (LIMIT_S - 1) * 1000);
 try {
   paletteMatrix();
   cdp = new CDP(await wsUrl());

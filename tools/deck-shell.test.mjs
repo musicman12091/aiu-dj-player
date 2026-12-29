@@ -128,9 +128,12 @@ test('v5.0: guest page stays locked down (no AIU/Underground); host deck carries
   // Host deck v5.0 broadcast header + new features
   const deckPage = outsideCompiledCss(indexHtml);
   assert.match(deckPage, /AI: UNDERGROUND/);
-  assert.match(deckPage, /AFTERPARTY HOST DECK/);
+  assert.match(deckPage, /BROADCAST CONTROL/);
   assert.match(deckPage, /id="onAirPill"/);
   assert.match(deckPage, /id="btnCopyList"/);
+  assert.match(deckPage, /id="v6OpenStage"/);
+  assert.match(deckPage, /id="v6Side"/);
+  assert.doesNotMatch(deckPage, /btnStageOverlay|stageOverlayBar|setStageOverlay|stage-overlay/);
   assert.match(deckPage, /id="btnCopyChatLink"/);
   assert.match(deckPage, /id="btnExportSetlist"/);
   assert.match(deckPage, /id="btnSendSunoPlaylist"/);
@@ -156,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v8';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v9';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -255,7 +258,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
       delete: key => removed.push(key)
     }
   };
@@ -267,7 +270,7 @@ test('every installed shell path exists and activation only removes obsolete hos
   }
   assert.ok(installed.includes('./assets/castle-ice.webp'));
   for (const path of installed) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
-  assert.deepEqual(removed, ['aiu-deck-shell-v7']);
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8']);
 });
 
 test('Studio keeps exactly one of each persistent player and a multiline playlist input', () => {
@@ -275,7 +278,7 @@ test('Studio keeps exactly one of each persistent player and a multiline playlis
     assert.equal(indexHtml.split('id="' + id + '"').length, 2);
   }
   assert.match(indexHtml, /<textarea\s+id="inputSunoUrl"/);
-  assert.match(indexHtml, /const DECK_VERSION = '5.0'/);
+  assert.match(indexHtml, /const DECK_VERSION = '6.0'/);
   const art = readFileSync(new URL('../assets/castle-ice.webp', import.meta.url));
   assert.equal(art.subarray(8, 12).toString(), 'WEBP');
   assert.ok(art.length <= 200000);
