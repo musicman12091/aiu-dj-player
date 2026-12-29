@@ -1053,15 +1053,15 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV11: swText.includes('aiu-deck-shell-v11'),
+      swHasV12: swText.includes('aiu-deck-shell-v12'),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v11, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v12, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV11 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV12 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');
@@ -1331,20 +1331,33 @@ async function v601HotfixScenario() {
     await cdp.send('Target.activateTarget', { targetId: hostTargetId });
     await sleep(150);
 
-    const idleCheck = await evaluate(`({
-      stageVideoOn: window.__aiuDeck.stageVideo() === true,
-      toggleText: document.getElementById('btnStageVideoToggle').textContent.trim(),
-      togglePressed: document.getElementById('btnStageVideoToggle').getAttribute('aria-pressed'),
-      keepAliveIdle: window.__aiuDeck.keepAlive()
-    })`);
+    const idleCheck = await evaluate(`(() => {
+      const btn = document.getElementById('btnStageVideoToggle');
+      const cs = getComputedStyle(btn);
+      const parseFn = window.__aiuDeck.parseStageVideoSetting;
+      return {
+        lsUnset: localStorage.getItem('aiu_stage_video') === null,
+        stageVideoOn: window.__aiuDeck.stageVideo() === true,
+        toggleText: btn.textContent.trim(),
+        togglePressed: btn.getAttribute('aria-pressed'),
+        toggleState: btn.dataset.state || '',
+        toggleTitle: btn.getAttribute('title') || '',
+        toggleBg: cs.backgroundColor,
+        parseChecks: parseFn(null) === true && parseFn('') === true && parseFn('on') === true && parseFn('off') === false,
+        keepAliveIdle: window.__aiuDeck.keepAlive()
+      };
+    })()`);
     const stageIdle = await evalStage(`({
       ytSrc: document.getElementById('stageYoutubeFrame').getAttribute('src'),
       ytHidden: document.getElementById('stageYoutubeWrap').hidden,
       artHidden: document.getElementById('stageArt').hidden
     })`);
-    check(G, 'a0 Stage Video toggle defaults ON; idle Stage keeps #stageYoutubeFrame at about:blank and keep-alive idle',
-      idleCheck.stageVideoOn && idleCheck.toggleText === 'Stage Video: ON' && idleCheck.togglePressed === 'true' &&
-      !idleCheck.keepAliveIdle.active && stageIdle.ytSrc === 'about:blank' && stageIdle.ytHidden && !stageIdle.artHidden,
+    check(G, 'a0 Stage Video toggle defaults ON (crimson active) when aiu_stage_video is unset; idle Stage keeps #stageYoutubeFrame at about:blank and keep-alive idle',
+      idleCheck.lsUnset && idleCheck.stageVideoOn && idleCheck.toggleText === 'Stage Video: ON' &&
+      idleCheck.togglePressed === 'true' && idleCheck.toggleState === 'on' &&
+      /Stage Video is ON/i.test(idleCheck.toggleTitle) && idleCheck.toggleBg === 'rgb(158, 20, 43)' &&
+      idleCheck.parseChecks && !idleCheck.keepAliveIdle.active &&
+      stageIdle.ytSrc === 'about:blank' && stageIdle.ytHidden && !stageIdle.artHidden,
       Object.assign({}, idleCheck, stageIdle));
 
     // Queue YT track + Suno track and start YT playback via real pointer click
@@ -1442,13 +1455,135 @@ async function v601HotfixScenario() {
       cmdsPaused.some((c) => c.includes('pauseVideo')) && cmdsResumed.some((c) => c.includes('playVideo')),
       { hostPausedUnobstructed: hostYtPaused.unobstructed, cmdsPaused, cmdsResumed });
 
-    // Toggle Stage Video OFF -> about:blank; toggle ON -> re-mounts muted with start=<elapsed>; non-YT & Stop -> about:blank + keep-alive stopped
-    await sleep(1100);
+    // v6.0.2 anti-jitter / zero-ghosting stability check across 5 consecutive 1s snapshot ticks while Stage Video is ON
+    await evalStage(`(() => {
+      const main = document.querySelector('.stage-main');
+      const info = document.querySelector('.stage-info');
+      const eyebrow = document.querySelector('.stage-info .eyebrow');
+      const title = document.getElementById('stageTitle');
+      const artist = document.getElementById('stageArtist');
+      const lyr = document.getElementById('stageLyrics');
+      const wrap = document.getElementById('stageYoutubeWrap');
+      const frame = document.getElementById('stageYoutubeFrame');
+      window.__v602Probe = {
+        refs: {
+          info, eyebrow, title, artist, lyr, wrap, frame,
+          titleText: title && title.firstChild,
+          artistText: artist && artist.firstChild,
+          lyrText: lyr && lyr.firstChild
+        },
+        childListMutations: 0,
+        charDataMutations: 0
+      };
+      const obs = new MutationObserver((list) => {
+        for (const m of list) {
+          if (m.type === 'childList') window.__v602Probe.childListMutations++;
+          else if (m.type === 'characterData') window.__v602Probe.charDataMutations++;
+        }
+      });
+      obs.observe(main, { childList: true, subtree: true, characterData: true });
+      window.__v602Probe.obs = obs;
+      return true;
+    })()`);
+
+    const tickSamples = [];
+    let prevIssuedAt = await evalStage('(window.AiuBroadcast.read() || {}).issuedAt || 0');
+    const stabilityDeadline = Date.now() + 9000;
+    while (tickSamples.length < 5 && Date.now() < stabilityDeadline) {
+      await sleep(120);
+      const curIssuedAt = await evalStage('(window.AiuBroadcast.read() || {}).issuedAt || 0');
+      if (curIssuedAt <= prevIssuedAt) continue;
+      prevIssuedAt = curIssuedAt;
+      await sleep(40);
+      const sample = await evalStage(`(() => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.left * 1000) / 1000, y: Math.round(r.top * 1000) / 1000, w: Math.round(r.width * 1000) / 1000, h: Math.round(r.height * 1000) / 1000 };
+        };
+        const p = window.__v602Probe;
+        const info = document.querySelector('.stage-info');
+        const eyebrows = [...document.querySelectorAll('.stage-main .eyebrow')];
+        const titles = [...document.querySelectorAll('#stageTitle, .stage-info h1')];
+        const uniqueTitles = [...new Set(titles)];
+        const frame = document.getElementById('stageYoutubeFrame');
+        const wrap = document.getElementById('stageYoutubeWrap');
+        const csInfo = getComputedStyle(info);
+        const fr = rect(frame);
+        return {
+          issuedAt: (window.AiuBroadcast.read() || {}).issuedAt || 0,
+          nowPlayingHeadings: eyebrows.length,
+          nowPlayingText: eyebrows.map((e) => e.textContent.trim().toUpperCase()),
+          titleCount: uniqueTitles.length,
+          infoColumns: document.querySelectorAll('.stage-info').length,
+          ytWraps: document.querySelectorAll('#stageYoutubeWrap').length,
+          ytFrames: document.querySelectorAll('#stageYoutubeFrame').length,
+          wrapHidden: wrap.hidden,
+          infoRect: rect(info),
+          headingRect: rect(eyebrows[0]),
+          titleRect: rect(uniqueTitles[0]),
+          artistRect: rect(document.getElementById('stageArtist')),
+          lyricsRect: rect(document.getElementById('stageLyrics')),
+          frameRect: fr,
+          frameAspect: Math.round((fr.w / Math.max(1, fr.h)) * 10000) / 10000,
+          sameNodes: p.refs.info === info && p.refs.eyebrow === eyebrows[0] &&
+            p.refs.title === uniqueTitles[0] && p.refs.titleText === uniqueTitles[0].firstChild &&
+            p.refs.artistText === document.getElementById('stageArtist').firstChild &&
+            p.refs.lyrText === document.getElementById('stageLyrics').firstChild &&
+            p.refs.wrap === wrap && p.refs.frame === frame,
+          childListMutations: p.childListMutations,
+          charDataMutations: p.charDataMutations,
+          contain: csInfo.contain,
+          transitionDuration: csInfo.transitionDuration,
+          transform: csInfo.transform
+        };
+      })()`);
+      tickSamples.push(sample);
+    }
+    await evalStage('if (window.__v602Probe && window.__v602Probe.obs) window.__v602Probe.obs.disconnect(); true');
+
+    const maxDrift = (arr) => arr.length ? Math.round((Math.max(...arr) - Math.min(...arr)) * 1000) / 1000 : 999;
+    const driftSummary = {
+      ticksCaptured: tickSamples.length,
+      allOneHeading: tickSamples.every((s) => s.nowPlayingHeadings === 1 && s.nowPlayingText[0] === 'NOW PLAYING'),
+      allOneTitle: tickSamples.every((s) => s.titleCount === 1 && s.infoColumns === 1 && s.ytWraps === 1 && s.ytFrames === 1 && !s.wrapHidden),
+      infoDriftX: maxDrift(tickSamples.map((s) => s.infoRect.x)),
+      infoDriftW: maxDrift(tickSamples.map((s) => s.infoRect.w)),
+      headingDriftX: maxDrift(tickSamples.map((s) => s.headingRect.x)),
+      titleDriftX: maxDrift(tickSamples.map((s) => s.titleRect.x)),
+      artistDriftX: maxDrift(tickSamples.map((s) => s.artistRect.x)),
+      lyricsDriftX: maxDrift(tickSamples.map((s) => s.lyricsRect.x)),
+      frameDriftX: maxDrift(tickSamples.map((s) => s.frameRect.x)),
+      frameDriftW: maxDrift(tickSamples.map((s) => s.frameRect.w)),
+      frameDriftH: maxDrift(tickSamples.map((s) => s.frameRect.h)),
+      strict16x9: tickSamples.every((s) => Math.abs(s.frameAspect - 16 / 9) < 0.01),
+      nodesPreserved: tickSamples.every((s) => s.sameNodes && s.childListMutations === 0 && s.charDataMutations === 0),
+      cssIsolated: tickSamples.length > 0 && /layout/.test(tickSamples[0].contain) && /style/.test(tickSamples[0].contain) &&
+        tickSamples[0].transitionDuration === '0s' && tickSamples[0].transform === 'none'
+    };
+    check(G, 'a3b Stage Video ON stability across 5 consecutive 1s snapshot ticks: 1 NOW PLAYING heading, 1 title element, 0px horizontal drift, strict 16:9 frame, 0 DOM node rebuilds',
+      driftSummary.ticksCaptured === 5 && driftSummary.allOneHeading && driftSummary.allOneTitle &&
+      driftSummary.infoDriftX === 0 && driftSummary.infoDriftW === 0 &&
+      driftSummary.headingDriftX === 0 && driftSummary.titleDriftX === 0 &&
+      driftSummary.artistDriftX === 0 && driftSummary.lyricsDriftX === 0 &&
+      driftSummary.frameDriftX === 0 && driftSummary.frameDriftW === 0 && driftSummary.frameDriftH === 0 &&
+      driftSummary.strict16x9 && driftSummary.nodesPreserved && driftSummary.cssIsolated,
+      driftSummary);
+
+    // Toggle Stage Video OFF -> about:blank (and 0px horizontal shift on .stage-info + dark inactive button state); toggle ON -> re-mounts muted with start=<elapsed>; non-YT & Stop -> about:blank + keep-alive stopped
+    const infoXBeforeToggle = tickSamples.length ? tickSamples[0].infoRect.x : -1;
     await click('#btnStageVideoToggle');
     await untilStage('document.getElementById("stageYoutubeFrame").getAttribute("src") === "about:blank"', 3000);
-    const stageToggleOff = await evalStage('({ src: document.getElementById("stageYoutubeFrame").getAttribute("src"), wrapHidden: document.getElementById("stageYoutubeWrap").hidden, artHidden: document.getElementById("stageArt").hidden })');
+    const hostBtnOff = await evaluate(`(() => {
+      const b = document.getElementById('btnStageVideoToggle');
+      return { ls: localStorage.getItem('aiu_stage_video'), text: b.textContent.trim(), pressed: b.getAttribute('aria-pressed'), state: b.dataset.state, bg: getComputedStyle(b).backgroundColor };
+    })()`);
+    const stageToggleOff = await evalStage('({ src: document.getElementById("stageYoutubeFrame").getAttribute("src"), wrapHidden: document.getElementById("stageYoutubeWrap").hidden, artHidden: document.getElementById("stageArt").hidden, infoX: Math.round(document.querySelector(".stage-info").getBoundingClientRect().left * 1000) / 1000 })');
     await click('#btnStageVideoToggle');
     await untilStage('document.getElementById("stageYoutubeFrame").getAttribute("src").includes("dQw4w9WgXcQ")', 3000);
+    const hostBtnOn = await evaluate(`(() => {
+      const b = document.getElementById('btnStageVideoToggle');
+      return { ls: localStorage.getItem('aiu_stage_video'), text: b.textContent.trim(), pressed: b.getAttribute('aria-pressed'), state: b.dataset.state, bg: getComputedStyle(b).backgroundColor };
+    })()`);
     const stageToggleOnSrc = await evalStage('document.getElementById("stageYoutubeFrame").getAttribute("src")');
     const startMatch = /[?&]start=(\d+)/.exec(stageToggleOnSrc);
     const startElapsed = startMatch ? Number(startMatch[1]) : -1;
@@ -1462,11 +1597,14 @@ async function v601HotfixScenario() {
     const afterStop = await evaluate('({ mode: window.__aiuDeck.player.mode, keepAlive: window.__aiuDeck.keepAlive() })');
     const stageOnStop = await evalStage('document.getElementById("stageYoutubeFrame").getAttribute("src")');
 
-    check(G, 'a4 Stage #stageYoutubeFrame blanks to about:blank on toggle OFF, non-YT, and Stop; re-mounts synced start=<elapsed> on toggle ON; Stop halts Web Audio keep-alive',
+    check(G, 'a4 Stage #stageYoutubeFrame blanks to about:blank on toggle OFF (button dark/OFF, 0px stage-info column shift), non-YT, and Stop; re-mounts synced start=<elapsed> on toggle ON (crimson/ON); Stop halts Web Audio keep-alive',
       stageToggleOff.src === 'about:blank' && stageToggleOff.wrapHidden && !stageToggleOff.artHidden &&
+      stageToggleOff.infoX === infoXBeforeToggle &&
+      hostBtnOff.ls === 'off' && hostBtnOff.text === 'Stage Video: OFF' && hostBtnOff.pressed === 'false' && hostBtnOff.state === 'off' && hostBtnOff.bg === 'rgb(25, 17, 41)' &&
+      hostBtnOn.ls === 'on' && hostBtnOn.text === 'Stage Video: ON' && hostBtnOn.pressed === 'true' && hostBtnOn.state === 'on' && hostBtnOn.bg === 'rgb(158, 20, 43)' &&
       startElapsed >= 1 && stageOnSuno === 'about:blank' && stageOnStop === 'about:blank' &&
       afterStop.mode === null && !afterStop.keepAlive.active,
-      { stageToggleOff, startElapsed, stageOnSuno, stageOnStop, keepAliveAfterStop: afterStop.keepAlive });
+      { stageToggleOff, infoXBeforeToggle, hostBtnOff, hostBtnOn, startElapsed, stageOnSuno, stageOnStop, keepAliveAfterStop: afterStop.keepAlive });
 
     // (b) Background Auto-Next + 0 Hold stall + 0 HOST CONNECTION LOST while index.html is hidden behind stage.html
     await click('#btnReset');

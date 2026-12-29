@@ -357,6 +357,16 @@
       color: #07050D;
       border-color: #E8DEFF;
     }
+    .theme-toggle[aria-pressed="true"], .theme-toggle[data-state="on"] {
+      background-color: var(--crimson);
+      color: var(--on-crimson);
+      border-color: var(--accent);
+    }
+    .theme-toggle[aria-pressed="false"], .theme-toggle[data-state="off"] {
+      background-color: var(--surface-2);
+      color: var(--text);
+      border-color: rgba(186, 46, 78, 0.45);
+    }
     #preCueSlot { background: #100D20; border-color: #62528A; }
     #embedWrap, #youtubeWrap, .history-drawer, .host-dropzone {
       background-color: var(--surface-0);
@@ -604,8 +614,8 @@
 
       <!-- Auto-advance row -->
       <div id="autoRow" class="mt-2 flex items-center gap-1.5 flex-wrap">
-        <button id="btnAutoToggle" type="button" aria-pressed="false" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border transition">Auto-Next: OFF</button>
-        <button id="btnStageVideoToggle" type="button" aria-pressed="true" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border transition">Stage Video: ON</button>
+        <button id="btnAutoToggle" type="button" aria-pressed="false" data-state="off" title="Auto-Next is OFF (Pause on End) — click to turn ON" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border transition">Auto-Next: OFF</button>
+        <button id="btnStageVideoToggle" type="button" aria-pressed="true" data-state="on" title="Stage Video is ON (muted YouTube video mirrored to Viewer Stage) — click to turn OFF" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">Stage Video: ON</button>
         <span id="autoText" class="flex-1 min-w-0 text-[11px] text-slate-400 leading-snug"></span>
         <button id="btnRetryLength" type="button" class="hidden px-2.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Retry length</button>
         <button id="btnHold" type="button" class="hidden px-2.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Hold</button>
@@ -952,6 +962,24 @@
         } catch (err) {
           // Storage unavailable: setting lasts for this session only
         }
+      }
+
+      function parseStageVideoSetting(raw) {
+        if (raw === null || raw === undefined || raw === '') return true;
+        const norm = String(raw).trim().toLowerCase();
+        if (norm === 'off' || norm === 'false' || norm === '0') return false;
+        return true;
+      }
+
+      function syncStageVideoToggle() {
+        const stageToggle = document.getElementById('btnStageVideoToggle');
+        if (!stageToggle) return;
+        stageToggle.textContent = 'Stage Video: ' + (stageVideo ? 'ON' : 'OFF');
+        stageToggle.setAttribute('aria-pressed', stageVideo ? 'true' : 'false');
+        stageToggle.dataset.state = stageVideo ? 'on' : 'off';
+        stageToggle.title = stageVideo
+          ? 'Stage Video is ON (muted YouTube video mirrored to Viewer Stage) — click to turn OFF'
+          : 'Stage Video is OFF (cover art shown on Viewer Stage) — click to turn ON';
       }
 
       function ensureWorkerDefault() {
@@ -1421,7 +1449,8 @@
           resolveCache = {};
         }
         autoAdvance = lsGet(SETTINGS.autoNext) === 'on';
-        stageVideo = lsGet(SETTINGS.stageVideo) !== 'off';
+        stageVideo = parseStageVideoSetting(lsGet(SETTINGS.stageVideo));
+        syncStageVideoToggle();
         try {
           const meta = JSON.parse(lsGet(SETTINGS.syncMeta) || '{}');
           sync.lastServerAt = typeof meta.lastServerAt === 'number' ? meta.lastServerAt : 0;
@@ -2711,8 +2740,10 @@
         maybeYouTubeAdvance();
         if (player.mode === 'embed' || player.mode === 'youtube') renderAutoRow();
         if (v6.ready && (now - lastWorkerBroadcastAt >= 950 || now < lastWorkerBroadcastAt)) {
+          const cur = !player.mode ? B.read() : null;
+          const otherActive = cur && cur.hostId && cur.hostId !== v6.hostId && cur.clock && !cur.clock.idle && (now - (cur.issuedAt || 0) < 4000);
           lastWorkerBroadcastAt = now;
-          v6Broadcast();
+          if (!otherActive) v6Broadcast();
         }
       }
 
@@ -2819,11 +2850,11 @@
           (report.lastTransitionError ? ' Last switch: ' + report.lastTransitionError : '');
         toggle.textContent = 'Auto-Next: ' + (autoAdvance ? 'ON' : 'OFF');
         toggle.setAttribute('aria-pressed', autoAdvance ? 'true' : 'false');
-        const stageToggle = document.getElementById('btnStageVideoToggle');
-        if (stageToggle) {
-          stageToggle.textContent = 'Stage Video: ' + (stageVideo ? 'ON' : 'OFF');
-          stageToggle.setAttribute('aria-pressed', stageVideo ? 'true' : 'false');
-        }
+        toggle.dataset.state = autoAdvance ? 'on' : 'off';
+        toggle.title = autoAdvance
+          ? 'Auto-Next is ON — click to turn OFF (Pause on End)'
+          : 'Auto-Next is OFF (Pause on End) — click to turn ON';
+        syncStageVideoToggle();
         const embedTimed = !player.embedEnded && player.mode === 'embed' && player.embedLengthKnown && player.embedDeadline;
         retry.classList.toggle('hidden', player.mode !== 'embed' || !!embedTimed);
         retry.disabled = !!player.embedMetaPending || !workerBase();
@@ -4113,7 +4144,7 @@
       // v6 broadcast extensions: single authoritative host; stage is display-only.
       const B = window.AiuBroadcast;
       const stageChannel = B.channel();
-      const v6 = {ready:false, live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
+      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
       const $v6 = id => document.getElementById(id);
       function v6Clock() {
         if (!state.nowPlaying || !player.mode || player.embedEnded) return {seconds:0,running:false,idle:!player.mode,ended:!!player.embedEnded};
@@ -4140,7 +4171,7 @@
         }
         v6EnsureLyrics(row);
         v6EnsureLyrics(state.preCue && findTrack(state.preCue.id));
-        const s=B.snapshot(state,v6Clock(),{text:row?.lyrics||'',pace:Math.max(0,Math.min(100,v6.pace)),offset:Math.max(-600,Math.min(600,v6.offset))},{stageVideo});
+        const s=B.snapshot(state,v6Clock(),{text:row?.lyrics||'',pace:Math.max(0,Math.min(100,v6.pace)),offset:Math.max(-600,Math.min(600,v6.offset))},{stageVideo,hostId:v6.hostId});
         if(stageChannel) stageChannel.postMessage(s);
         lsSet(B.KEY,JSON.stringify(s));
       }
@@ -4997,6 +5028,7 @@
       window.__aiuDeck = {
         autoNext: function () { return autoAdvance; },
         stageVideo: function () { return stageVideo; },
+        parseStageVideoSetting: parseStageVideoSetting,
         keepAlive: function () {
           return {
             active: !!player.keepAliveGain,

@@ -159,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v11';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v12';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -258,7 +258,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
       delete: key => removed.push(key)
     }
   };
@@ -270,7 +270,7 @@ test('every installed shell path exists and activation only removes obsolete hos
   }
   assert.ok(installed.includes('./assets/castle-ice.webp'));
   for (const path of installed) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
-  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10']);
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11']);
 });
 
 test('Studio keeps exactly one of each persistent player and a multiline playlist input', () => {
@@ -286,7 +286,11 @@ test('Studio keeps exactly one of each persistent player and a multiline playlis
 
 test('v6.0.1: 16:9 YouTube host layout, Stage Video toggle default ON, 500ms Worker ticker, Web Audio keep-alive, YT duration fallback', () => {
   const page = outsideCompiledCss(indexHtml);
-  assert.match(page, /id="btnStageVideoToggle"[^>]*aria-pressed="true"[^>]*>Stage Video: ON<\/button>/);
+  assert.match(page, /id="btnStageVideoToggle"[^>]*aria-pressed="true"[^>]*data-state="on"[^>]*>Stage Video: ON<\/button>/);
+  assert.match(indexHtml, /function parseStageVideoSetting\(raw\)/);
+  assert.match(indexHtml, /function syncStageVideoToggle\(\)/);
+  assert.match(indexHtml, /\.theme-toggle\[aria-pressed="true"\]/);
+  assert.match(indexHtml, /\.theme-toggle\[aria-pressed="false"\]/);
   assert.match(indexHtml, /#youtubeWrap\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9;[^}]*min-height:\s*158px;/);
   assert.match(indexHtml, /#youtubeEmbedFrame\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9;/);
   assert.doesNotMatch(page, /id="youtubeEmbedFrame"[\s\S]{0,160}h-\[152px\]/);

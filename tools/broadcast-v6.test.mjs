@@ -73,9 +73,19 @@ test('stage snapshot carries stageVideo flag (default true) and startTicker runs
  assert.ok(ticks>=1,'ticker fired at least once');
 });
 test('SW activation evicts only prior AIU shell caches, never unrelated origin caches',async()=>{
- const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10','aiu-deck-shell-v11','unrelated-app','aiu-audio-data'];
+ const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10','aiu-deck-shell-v11','aiu-deck-shell-v12','unrelated-app','aiu-audio-data'];
  const context={self:{location:{origin:'https://example.test'},addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:()=>Promise.resolve()}},caches:{keys:async()=>keys,delete:async key=>deleted.push(key)},URL,Promise};vm.runInNewContext(code,context);
- let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10']);
+ let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10','aiu-deck-shell-v11']);
+});
+test('v6.0.2: stage.css locks fixed column tracks + contain:layout style + zero transitions on stage-info, and stage.js preserves unchanged text DOM nodes',()=>{
+ const css=readFileSync(new URL('../broadcast.css',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../stage.js',import.meta.url),'utf8');
+ assert.doesNotMatch(css,/\.stage-main[^{]*\{[^}]*grid-template-columns:35%/,'35%/48% stage-main column shift removed');
+ assert.match(css,/\.stage-main,\.stage-main\.has-video\{[^}]*grid-template-columns:48% minmax\(0,1fr\)/);
+ assert.match(css,/\.stage-info\{[^}]*contain:layout style[^}]*transition:none[^}]*transform:none/);
+ assert.match(css,/\.stage-info \*\{transition:none!important;animation:none!important;transform:none!important\}/);
+ assert.match(js,/function setText\(el, val\)/);
+ assert.match(js,/el\.firstChild\.nodeValue === str/);
 });
 test('stage text colours read from broadcast.css exceed 7:1 on their backgrounds',()=>{
  const css=readFileSync(new URL('../broadcast.css',import.meta.url),'utf8');

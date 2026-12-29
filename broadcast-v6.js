@@ -28,7 +28,7 @@
     return cue ? [cue, ...queued.filter(t => t !== cue)] : queued;
   }
   function snapshot(state, clock, lyrics, opts) {
-    return {version:6, issuedAt:Date.now(), nowPlaying:project(state.nowPlaying), upNext:queue(state).slice(0,5).map(project), clock, lyrics, stageVideo:opts?.stageVideo !== false};
+    return {version:6, issuedAt:Date.now(), nowPlaying:project(state.nowPlaying), upNext:queue(state).slice(0,5).map(project), clock, lyrics, stageVideo:opts?.stageVideo !== false, ...(opts?.hostId ? {hostId:String(opts.hostId)} : {})};
   }
   // /queue is public. A local file's default title is its file name, so it is published as
   // "Local audio" unless the host typed a title for it.
