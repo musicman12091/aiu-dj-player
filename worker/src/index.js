@@ -27,7 +27,7 @@
 // UPLOADS_ENABLED ("true" turns on the draft /upload route; default off).
 // TEST_SUNO_ORIGIN / TEST_SUNO_API_ORIGIN / TEST_YT_ORIGIN / TEST_CDN_ORIGINS exist only for local tests; never set them in production.
 
-const VERSION = '3.6.0';
+const VERSION = '3.6.1';
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const UUID_FULL = new RegExp('^' + UUID_SRC + '$');
 const SONG_PATH = new RegExp('/(?:song|embed)/(' + UUID_SRC + ')', 'i');
@@ -462,54 +462,82 @@ function jsonStringAt(text, start) {
   }
 }
 
-// Lyrics for this song from a Suno song/embed page. Suno keeps them in the clip's JSON as
-// "prompt" (older payloads: "lyrics"), either as plain JSON (__NEXT_DATA__) or once-escaped inside
-// a flight payload. Only a value that sits next to this song's own id is accepted, so another
-// song's lyrics on the same page are never returned.
+// A long string in a Next.js flight payload is not stored inline: the field holds "$<hex id>" and
+// the text sits in its own row, "<hex id>:T<hex byte length>,<text>", with the next row starting
+// straight after it. Returns that text, or null when the row is not there.
+function flightText(text, ref) {
+  const m = new RegExp('(?:^|[^0-9A-Za-z$])' + ref + ':T([0-9a-f]{1,6}),', 'i').exec(text);
+  if (!m) return null;
+  const bytes = parseInt(m[1], 16);
+  if (!(bytes > 0) || bytes > 4 * MAX_LYRICS) return null;
+  const start = m.index + m[0].length;
+  // The length counts UTF-8 bytes; `bytes` characters always cover at least that many.
+  const encoded = new TextEncoder().encode(text.slice(start, start + bytes));
+  return new TextDecoder().decode(encoded.subarray(0, bytes));
+}
+
+// Lyrics for this song from a Suno song/embed page. Suno keeps them in the song's clip object as
+// metadata.prompt: {"id":"<song id>", ..., "metadata":{"tags":..., "prompt":"<lyrics>", ...}}. On the
+// live site (checked December 2026) that JSON is carried once-escaped inside flight payloads, and
+// lyrics longer than about a thousand characters are a "$<id>" pointer to a text row (see flightText).
+// Only the prompt inside the metadata of this song's own clip is accepted. The page also holds
+// interface labels such as "lyrics":"Lyrics" and other songs' clips; neither is ever returned.
 function findLyrics(html, uuid) {
   const id = String(uuid || '').toLowerCase();
   if (!id || typeof html !== 'string') return null;
-  const KEY = /"(lyrics|prompt)"\s*:\s*"/g;
+  const CLIP_ID = /"id"\s*:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/g;
+  const META = /"metadata"\s*:\s*\{/g;
+  const PROMPT = /"prompt"\s*:\s*"/g;
   const WINDOW = 24000;
-  for (const text of [html, unescapeOnce(html)]) {
+  // The flight stream is split over several <script> pushes; join them so a row is in one piece.
+  const joined = html.replace(/"\]\)<\/script>\s*<script[^>]*>\s*self\.__next_f\.push\(\[1,\s*"/g, '');
+  // metadata.prompt of the clip object in `scope`; `from` is where scope starts inside `text`.
+  const promptIn = (text, scope, from) => {
+    META.lastIndex = 0;
+    const meta = META.exec(scope);
+    if (!meta) return null;
+    PROMPT.lastIndex = meta.index + meta[0].length;
+    const key = PROMPT.exec(scope);
+    // tags and prompt are the first metadata fields; a "prompt" far from the metadata start is not ours
+    if (!key || key.index - meta.index > 6000) return null;
+    let value = jsonStringAt(text, from + key.index + key[0].length - 1);
+    if (typeof value !== 'string') return null;
+    const ref = /^\$([0-9a-f]{1,8})$/i.exec(value);
+    if (ref) value = flightText(text, ref[1]);
+    else if (value.startsWith('$$')) value = value.slice(1); // flight escapes a leading "$"
+    else if (value.startsWith('$')) return null; // some other kind of reference, not text
+    return cleanLyrics(value);
+  };
+  for (const text of [joined, unescapeOnce(joined)]) {
     const lower = text.toLowerCase();
-    const anchors = [];
     const own = '"id":"' + id + '"';
+    const anchors = [];
     for (let at = lower.indexOf(own); at !== -1 && anchors.length < 20; at = lower.indexOf(own, at + own.length)) anchors.push(at);
-    const strict = anchors.length > 0;
-    if (!strict) {
-      for (let at = lower.indexOf(id); at !== -1 && anchors.length < 20; at = lower.indexOf(id, at + id.length)) anchors.push(at);
+    for (const at of anchors) {
+      // forward: this clip's fields, up to the next clip object
+      const chunk = text.slice(at, at + WINDOW);
+      const nextClip = chunk.slice(own.length).search(CLIP_ID);
+      const scope = nextClip === -1 ? chunk : chunk.slice(0, own.length + nextClip);
+      const found = promptIn(text, scope, at);
+      if (found) return found;
     }
     for (const at of anchors) {
-      const chunk = text.slice(at, at + WINDOW);
-      // Stop at the next clip object so a neighbour's lyrics are not picked up.
-      const nextClip = chunk.slice(own.length).search(/"id"\s*:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/);
-      const scope = nextClip === -1 ? chunk : chunk.slice(0, own.length + nextClip);
-      KEY.lastIndex = 0;
+      // some payloads write the metadata before the id: look back, no further than the previous clip
+      const from = Math.max(0, at - 4 * WINDOW);
+      let scope = text.slice(from, at);
+      let cut = -1;
       let m;
-      while ((m = KEY.exec(scope))) {
-        // The key must sit inside this clip; the text itself may run past the window.
-        const value = cleanLyrics(jsonStringAt(text, at + m.index + m[0].length - 1));
-        if (value) return value;
-      }
-    }
-    // Some payloads put the metadata before the id: look just behind the song's own id as well,
-    // no further back than the previous clip's id.
-    if (strict) {
-      const CLIP_ID = /"id"\s*:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/g;
-      for (const at of anchors) {
-        // Lyrics can be long, so look further back here than the forward window.
-        let scope = text.slice(Math.max(0, at - 4 * WINDOW), at);
-        let cut = -1;
-        let m;
-        CLIP_ID.lastIndex = 0;
-        while ((m = CLIP_ID.exec(scope))) cut = m.index;
-        if (cut !== -1) scope = scope.slice(cut);
-        let found = null;
-        KEY.lastIndex = 0;
-        while ((m = KEY.exec(scope))) found = cleanLyrics(jsonStringAt(scope, m.index + m[0].length - 1)) || found;
-        if (found) return found;
-      }
+      CLIP_ID.lastIndex = 0;
+      while ((m = CLIP_ID.exec(scope))) cut = m.index;
+      const start = cut === -1 ? from : from + cut;
+      scope = text.slice(start, at);
+      // the last metadata object before the id is this clip's
+      let last = -1;
+      META.lastIndex = 0;
+      while ((m = META.exec(scope))) last = m.index;
+      if (last === -1) continue;
+      const found = promptIn(text, scope.slice(last), start + last);
+      if (found) return found;
     }
   }
   return null;

@@ -65,8 +65,7 @@ test('/resolve returns lyrics from plain JSON and from an escaped flight payload
   const lyrics = '[Verse 1]\nNeon rain on "empty" streets\nBack\\slash and caf\u00e9\n\n[Chorus]\nWe go underground';
   for (const [name, body] of [
     ['__NEXT_DATA__', '<script id="__NEXT_DATA__" type="application/json">' + JSON.stringify({ props: { clip: { id: A, title: 'Song', metadata: { tags: 'synth', prompt: lyrics, duration: 90 } } } }) + '</script>'],
-    ['flight payload', flight({ clip: { id: A, title: 'Song', metadata: { duration: 90, prompt: lyrics } } })],
-    ['"lyrics" key', '<script type="application/json">' + JSON.stringify({ id: A, lyrics: lyrics, duration: 90 }) + '</script>']
+    ['flight payload', flight({ clip: { id: A, title: 'Song', metadata: { duration: 90, prompt: lyrics } } })]
   ]) {
     const w = await load();
     const res = await withUpstream(songPage(A, body), () => get(w, env(fakeKv()), '/resolve?url=https://suno.com/song/' + A));
@@ -74,6 +73,40 @@ test('/resolve returns lyrics from plain JSON and from an escaped flight payload
     assert.equal(res.status, 200, name);
     assert.equal(out.lyrics, lyrics, name);
     assert.equal(out.songUuid, A, name);
+  }
+});
+
+// The layout of a live suno.com song page (checked against the site in December 2026): one flight
+// stream split over several pushes, interface labels named "lyrics" and "prompt", and the clip as
+// {"id":..., "metadata":{"tags":..., "prompt":...}}. Lyrics over about a thousand characters are a
+// "$<row>" pointer to a text row "<row>:T<hex byte length>,<text>" that the next row follows directly.
+function livePage(id, prompt, rows) {
+  const clip = { status: 'complete', title: 'Song', play_count: 5, id, entity_type: 'song_schema', audio_url: 'https://cdn1.suno.ai/' + id + '.mp3',
+    model_name: 'chirp-v4', metadata: { tags: '', prompt, type: 'gen', duration: 184.8 }, user_id: '99999999-9999-4999-8999-999999999999', display_name: 'Someone' };
+  const stream = '1a:["$","$L5",null,{"labels":{"lyrics":"Lyrics","lyrics_speech":"Speech","prompt":"Prompt","promptBar":"Describe a song"}}]\n' +
+    (rows || '') + '33:["$","$L73",null,{"clip":' + JSON.stringify(clip) + '}]\n';
+  const cut = Math.floor(stream.length / 2);
+  return [stream.slice(0, cut), stream.slice(cut)].map((part) => '<script>self.__next_f.push([1,' + JSON.stringify(part) + '])</script>').join('');
+}
+const textRow = (row, text) => row + ':T' + Buffer.byteLength(text, 'utf8').toString(16) + ',' + text;
+
+test('live page layout: long lyrics behind a "$row" pointer, split pushes, multi-byte text, and interface labels ignored', async () => {
+  const long = '(Verse 1)\nStep into the groove, it\u2019s a brand-new day\n' + 'caf\u00e9 \u2014 na\u00efve \ud83c\udfb6 line\n'.repeat(60) + 'last "quoted" line with a back\\slash';
+  assert.ok(Buffer.byteLength(long) > long.length, 'the fixture has multi-byte characters');
+  const cases = [
+    ['pointer to a text row', livePage(A, '$74', textRow('74', long)), long],
+    ['pointer, row split across the two pushes', livePage(A, '$9d', '2:"x"\n' + textRow('9d', long + '\n' + long)), long + '\n' + long],
+    ['short lyrics inline', livePage(A, '[Intro]\nWelcome\n\n[Verse]\nHum a few bars'), '[Intro]\nWelcome\n\n[Verse]\nHum a few bars'],
+    ['inline text that starts with a dollar sign', livePage(A, '$$5 in my pocket\nand a song'), '$5 in my pocket\nand a song'],
+    ['instrumental: empty prompt, labels must not be returned', livePage(A, ''), null],
+    ['pointer to a row that is not on the page', livePage(A, '$74'), null],
+    ['pointer to something that is not text', livePage(A, '$L74'), null]
+  ];
+  for (const [name, body, want] of cases) {
+    const w = await load();
+    const out = await (await withUpstream(songPage(A, body), () => get(w, env(fakeKv()), '/resolve?url=https://suno.com/song/' + A))).json();
+    assert.equal(out.ok, true, name);
+    assert.equal(out.lyrics, want, name);
   }
 });
 

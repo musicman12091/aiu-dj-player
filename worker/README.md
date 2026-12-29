@@ -1,6 +1,6 @@
 # aiu-dj-worker
 
-The Cloudflare Worker behind the DJ Deck (worker 3.6.0). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
+The Cloudflare Worker behind the DJ Deck (worker 3.6.1). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
 
 | Endpoint | What it does |
 |---|---|
@@ -57,4 +57,4 @@ npx wrangler secret put AIU_HOST_KEY
 
 `TEST_SUNO_ORIGIN`, `TEST_SUNO_API_ORIGIN`, `TEST_YT_ORIGIN` and `TEST_CDN_ORIGINS` point the Worker at local mocks of Suno and YouTube for automated tests. Never set them in production.
 
-`node --test tools/worker-phase2.test.mjs` covers lyrics, playlist expansion, the cacheable queue read and `/inbox/ingest` with fixture pages. Those fixtures are the shapes the parser was written for; they were not checked against the live Suno site, so confirm one real song and one real playlist after a deploy (`lyrics` and `tracks` simply come back empty if Suno's pages differ).
+`node --test tools/worker-phase2.test.mjs` covers lyrics, playlist expansion, the cacheable queue read and `/inbox/ingest` with fixture pages. The song-page fixture follows the live suno.com layout as checked in December 2026: the clip JSON sits once-escaped in a flight stream, the lyrics are `metadata.prompt` of the clip with the song's own id, and lyrics longer than about a thousand characters are a `$<row>` pointer to a text row (`<row>:T<hex byte length>,<text>`). The playlist API shape (`playlist_clips[].clip`) was confirmed against three real public playlists on the same date. If Suno changes either, `lyrics` and `tracks` come back empty rather than wrong.
