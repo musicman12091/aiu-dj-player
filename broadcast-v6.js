@@ -27,8 +27,8 @@
     const cue = queued.find(t => t.id === state.preCue?.id);
     return cue ? [cue, ...queued.filter(t => t !== cue)] : queued;
   }
-  function snapshot(state, clock, lyrics) {
-    return {version:6, issuedAt:Date.now(), nowPlaying:project(state.nowPlaying), upNext:queue(state).slice(0,5).map(project), clock, lyrics};
+  function snapshot(state, clock, lyrics, opts) {
+    return {version:6, issuedAt:Date.now(), nowPlaying:project(state.nowPlaying), upNext:queue(state).slice(0,5).map(project), clock, lyrics, stageVideo:opts?.stageVideo !== false};
   }
   // /queue is public. A local file's default title is its file name, so it is published as
   // "Local audio" unless the host typed a title for it.
@@ -64,6 +64,24 @@
     addEventListener('storage', e => { if (e.key === KEY) consume(read()); });
     consume(read()); return bc;
   }
+  function startTicker(fn, ms) {
+    const period = Math.max(50, Number(ms) || 500);
+    let worker = null, blobUrl = '', revoked = false;
+    if (typeof Worker === 'function' && typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        blobUrl = URL.createObjectURL(new Blob(['setInterval(function(){postMessage(Date.now())},' + period + ')'], { type: 'text/javascript' }));
+        worker = new Worker(blobUrl);
+        const releaseUrl = () => { if (!revoked) { revoked = true; try { URL.revokeObjectURL(blobUrl); } catch {} } };
+        worker.onmessage = () => { releaseUrl(); fn(); };
+        worker.onerror = () => { releaseUrl(); };
+        return { kind: 'worker', stop() { try { worker.terminate(); } catch {} releaseUrl(); } };
+      } catch {
+        if (blobUrl && !revoked) { revoked = true; try { URL.revokeObjectURL(blobUrl); } catch {} }
+      }
+    }
+    const id = setInterval(fn, period);
+    return { kind: 'interval', stop() { clearInterval(id); } };
+  }
   function workerBase() {
     const val = new URLSearchParams(location.search).get('worker');
     try { const u = new URL(val || DEFAULT_WORKER); if (u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost','127.0.0.1'].includes(u.hostname))) return u.origin + u.pathname.replace(/\/$/,''); } catch {}
@@ -80,7 +98,7 @@
       const data = await r.json(); if (!r.ok || data.ok===false) throw Error(data.error || 'HTTP '+r.status); return data;
     } finally { clearTimeout(timer); }
   }
-  const api={CHANNEL,KEY,DEFAULT_WORKER,uuid,project,queue,snapshot,workerPayload,publicView,channel,read,listen,workerBase,request,songLink,cover,url};
+  const api={CHANNEL,KEY,DEFAULT_WORKER,uuid,project,queue,snapshot,workerPayload,publicView,channel,read,listen,startTicker,workerBase,request,songLink,cover,url};
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.AiuBroadcast=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

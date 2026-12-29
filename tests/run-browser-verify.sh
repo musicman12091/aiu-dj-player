@@ -28,7 +28,7 @@ node tests/static-server.mjs "$PORT" &
 SERVER_PID=$!
 sleep 0.5
 
-LIMIT="${VERIFY_TIMEOUT_S:-90}"
+LIMIT="${VERIFY_TIMEOUT_S:-150}"
 export VERIFY_TIMEOUT_S="$LIMIT"
 timeout "${LIMIT}s" node tests/verify-browser.mjs --port "$PORT" 2>&1 | tee scratch/browser-verify.log
 STATUS=${PIPESTATUS[0]}

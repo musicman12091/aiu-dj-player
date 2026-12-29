@@ -56,16 +56,26 @@ test('public direct links are allowlisted and not created for placeholders or lo
 test('publishing cap preserves active tracks before history',()=>{
  const st=state();st.tracks.unshift(...Array.from({length:600},(_,i)=>({...a,id:'old'+i,status:'played',startedAt:i})));const tracks=B.workerPayload(st).data.tracks;assert.equal(tracks.length,500);assert.deepEqual(tracks.slice(0,4).map(t=>t.id),['a','c','b','d']);
 });
-test('stage 16:9 view has no host controls or playback and service worker assets are complete',()=>{
- const f=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8');const html=f('stage.html');assert.doesNotMatch(html,/<(?:button|input|textarea|iframe|audio|form)\b/i);assert.match(f('broadcast.css'),/177\.7778vh/);assert.match(f('broadcast-v6.js'),/aiu_broadcast_v6/);
+test('stage 16:9 view has no host controls or audio elements, mounts muted #stageYoutubeFrame idle at about:blank, and service worker assets are complete',()=>{
+ const f=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8');const html=f('stage.html');assert.doesNotMatch(html,/<(?:button|input|textarea|audio|form)\b/i);assert.match(html,/id="stageYoutubeWrap"[^>]*hidden/);assert.match(html,/id="stageYoutubeFrame"[^>]*src="about:blank"/);assert.match(f('stage.js'),/autoplay=1&mute=1&controls=0&rel=0&playsinline=1&enablejsapi=1&start=/);assert.match(f('broadcast.css'),/177\.7778vh/);assert.match(f('broadcast-v6.js'),/aiu_broadcast_v6/);
  for(const file of ['stage.html','playlist.html','broadcast.css','broadcast-v6.js','stage.js','playlist.js'])assert.ok(f('sw.js').includes("'./"+file+"'"));
  for(const page of ['index.html','stage.html','playlist.html']){for(const m of f(page).matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)){if(m[1].trim())new vm.Script(m[1]);}}
  for(const file of ['broadcast-v6.js','stage.js','playlist.js','sw.js'])new vm.Script(f(file));
 });
+test('stage snapshot carries stageVideo flag (default true) and startTicker runs 500ms ticks cleanly',async()=>{
+ const st=state();
+ assert.equal(B.snapshot(st,{seconds:1,running:true},{text:'',pace:20,offset:0}).stageVideo,true);
+ assert.equal(B.snapshot(st,{seconds:1,running:true},{text:'',pace:20,offset:0},{stageVideo:false}).stageVideo,false);
+ let ticks=0;
+ const t=B.startTicker(()=>{ticks++;},50);
+ await new Promise(r=>setTimeout(r,140));
+ t.stop();
+ assert.ok(ticks>=1,'ticker fired at least once');
+});
 test('SW activation evicts only prior AIU shell caches, never unrelated origin caches',async()=>{
- const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10','unrelated-app','aiu-audio-data'];
+ const handlers={},deleted=[];const code=readFileSync(new URL('../sw.js',import.meta.url),'utf8'); const keys=['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10','aiu-deck-shell-v11','unrelated-app','aiu-audio-data'];
  const context={self:{location:{origin:'https://example.test'},addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:()=>Promise.resolve()}},caches:{keys:async()=>keys,delete:async key=>deleted.push(key)},URL,Promise};vm.runInNewContext(code,context);
- let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9']);
+ let wait;handlers.activate({waitUntil:p=>wait=p});await wait;assert.deepEqual(deleted,['aiu-deck-shell-v7','aiu-deck-shell-v8','aiu-deck-shell-v6-broadcast-1','aiu-deck-shell-v9','aiu-deck-shell-v10']);
 });
 test('stage text colours read from broadcast.css exceed 7:1 on their backgrounds',()=>{
  const css=readFileSync(new URL('../broadcast.css',import.meta.url),'utf8');

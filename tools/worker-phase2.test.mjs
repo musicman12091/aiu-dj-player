@@ -234,7 +234,7 @@ test('GET /queue is cacheable for 10 seconds and costs one KV read per window; a
     for (const path of ['/playlist', '/health', '/resolve?url=nope']) assert.equal((await get(w, e, path)).headers.get('Cache-Control'), 'no-store', path);
     assert.equal((await put('three')).headers.get('Cache-Control'), 'no-store');
     const toml = await readFile(new URL('../worker/wrangler.toml', import.meta.url), 'utf8');
-    assert.match(toml, /^\[cache\]\nenabled = true$/m);
+    assert.match(toml, /^\[cache\]\r?\nenabled = true\r?$/m);
   } finally {
     Date.now = realNow;
   }

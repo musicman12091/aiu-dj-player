@@ -131,7 +131,9 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     const stage = await popup;
     await stage.waitForLoadState();
     await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent !== 'No track loaded');
-    assert.equal(await stage.locator('button,input,textarea,audio,iframe,canvas,video,form').count(), 0);
+    assert.equal(await stage.locator('button,input,textarea,audio,canvas,video,form').count(), 0);
+    assert.equal(await stage.locator('#stageYoutubeFrame').getAttribute('src'), 'about:blank');
+    assert.equal(await stage.locator('#stageYoutubeWrap').isHidden(), true);
     // auto-lyrics: the Worker read them from the song page, the host typed nothing
     await stage.waitForFunction((want) => document.querySelector('#stageLyrics').textContent === want, lyricsFor(D));
     assert.equal(await host.locator('#v6Lyrics').inputValue(), lyricsFor(D), 'the editorial box shows what the stage shows');
@@ -257,6 +259,8 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await yt.getByRole('button', { name: 'Play Now' }).click();
     await host.waitForFunction(() => document.querySelector('#youtubeEmbedFrame').src.includes('enablejsapi=1'));
     assert.equal(await frameSrc('sunoEmbedFrame'), 'about:blank', 'switching source blanks the Suno frame');
+    await stage.waitForFunction(() => document.querySelector('#stageYoutubeFrame').src.includes('mute=1'));
+    assert.equal(await stage.locator('#stageYoutubeWrap').isHidden(), false);
     const playingSrc = await frameSrc('youtubeEmbedFrame');
     const ytFrame = () => host.frames().find((f) => f.url().includes('youtube.com/embed/'));
     // Wait for the player document itself (not the blank frame it replaces) before sending commands.
@@ -280,6 +284,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await host.locator('#btnStopBroadcast').click();
     await host.waitForFunction(() => document.querySelector('#youtubeEmbedFrame').getAttribute('src') === 'about:blank');
     await stage.waitForFunction(() => document.querySelector('#stageTitle').textContent === 'No track loaded');
+    assert.equal(await stage.locator('#stageYoutubeFrame').getAttribute('src'), 'about:blank');
     ok('YouTube: Pause by postMessage, end re-mounts paused, Stop blanks');
 
     // ---- Reset blanks both frames and publishes the empty set

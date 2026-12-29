@@ -106,7 +106,7 @@ class CDP {
   }
 }
 
-let cdp, sid;
+let cdp, sid, hostTargetId;
 const errors = [];          // console.error, uncaught exceptions, Log errors
 const embedLoads = [];      // every Suno embed URL any frame requested
 const workerCalls = [];     // mock Worker requests
@@ -158,7 +158,7 @@ function mockWorker(url, method, postData) {
         songUuid: id,
         title: 'Resolved ' + id.slice(0, 8),
         artist: '@ResolvedArtist',
-        durationSeconds: 185,
+        durationSeconds: id.startsWith('88888888-') ? 1 : 185,
         coverUrl: 'https://cdn2.suno.ai/image_' + id + '.jpeg'
       });
     }
@@ -210,11 +210,23 @@ async function onPaused(m) {
         body: b64('<!doctype html><title>Suno embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub embed</body>') }, m.sessionId);
     } else if (/^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\//.test(url)) {
       embedLoads.push({ phase, url, at: Date.now() });
+      const ytStub = '<!doctype html><title>YouTube embed stub</title>' +
+        '<body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub youtube' +
+        '<script>' +
+        'window.__ytCommands=[];' +
+        'addEventListener("message",function(e){' +
+        '  if(e.data==="aiu-get-commands"){parent.postMessage({type:"aiu-yt-commands",commands:window.__ytCommands.slice()},"*");return;}' +
+        '  window.__ytCommands.push(typeof e.data==="string"?e.data:JSON.stringify(e.data));' +
+        '  if(e.data==="aiu-test-ended"){parent.postMessage(JSON.stringify({event:"onStateChange",info:0}),"*");return;}' +
+        '  var m=null;try{m=typeof e.data==="string"?JSON.parse(e.data):e.data;}catch(err){}' +
+        '  if(m&&m.event==="listening"&&location.pathname.indexOf("ytdur000001")!==-1){' +
+        '    parent.postMessage(JSON.stringify({event:"infoDelivery",info:{duration:2,currentTime:0.1,playerState:1}}),"*");' +
+        '  }' +
+        '});' +
+        '</script></body>';
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
-        // The stub answers a test ping with the player's own ENDED event, so the deck receives it
-        // from the real iframe window and the YouTube origin, exactly as in production.
-        body: b64('<!doctype html><title>YouTube embed stub</title><body style="margin:0;background:#111;color:#eee;font:12px sans-serif">stub youtube<script>addEventListener("message",function(e){if(e.data==="aiu-test-ended")parent.postMessage(JSON.stringify({event:"onStateChange",info:0}),"*")})</script></body>') }, m.sessionId);
+        body: b64(ytStub) }, m.sessionId);
     } else if (/^https:\/\/(?:cdn2\.suno\.ai\/image_|i\.ytimg\.com\/vi\/)/.test(url)) {
       const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
       await cdp.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
@@ -241,6 +253,7 @@ async function onPaused(m) {
 
 async function setupPage() {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  hostTargetId = targetId;
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   sid = sessionId;
   const s = (mth, prm) => cdp.send(mth, prm, sid);
@@ -1040,15 +1053,15 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV10: swText.includes('aiu-deck-shell-v10'),
+      swHasV11: swText.includes('aiu-deck-shell-v11'),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v10, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v11, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV10 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV11 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');
@@ -1253,6 +1266,300 @@ async function v51KintsugiScenario(vp) {
   check(G, 'a 0 console errors / 0 page errors / 0 404s in v51KintsugiScenario', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
 }
 
+// ---------- v6.0.1 Hotfix: 16:9 YouTube Host + Muted Stage Mirror & Hidden-Host Background Auto-Next ----------
+async function v601HotfixScenario() {
+  const G = 'v601-hotfix';
+  phase = G;
+  const errBefore = errors.length;
+  await cdp.send('Target.activateTarget', { targetId: hostTargetId });
+  await viewport('desktop');
+  await navigate(BASE + '__seed');
+  await evaluate('localStorage.clear(); sessionStorage.clear(); localStorage.setItem("aiu_worker_url", "https://aiu-dj-worker.musicman12091.workers.dev"); true');
+  await navigate(BASE + 'index.html');
+  await sleep(600);
+  await installProbes();
+
+  // Open real second tab for stage.html in the same Chrome instance
+  const { targetId: stageTargetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId: stageSid } = await cdp.send('Target.attachToTarget', { targetId: stageTargetId, flatten: true });
+  const stageHandler = (m) => {
+    if (m.sessionId !== stageSid) return;
+    if (m.method === 'Fetch.requestPaused') onPaused(m);
+    else if (m.method === 'Network.requestWillBeSent') {
+      const u = m.params.request.url;
+      if (/^https?:/i.test(u) && !u.startsWith(ORIGIN)) outbound.set(m.params.requestId, { phase, method: m.params.request.method, url: u.slice(0, 120) });
+    } else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) {
+      errors.push({ phase, kind: 'stage.console.' + m.params.type, text: m.params.args.map((a) => a.value !== undefined ? String(a.value) : a.description || '').join(' ').slice(0, 300) });
+    } else if (m.method === 'Runtime.exceptionThrown') {
+      const d = m.params.exceptionDetails;
+      errors.push({ phase, kind: 'stage.pageerror', text: ((d.exception && d.exception.description) || d.text || '').slice(0, 300) });
+    } else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') {
+      errors.push({ phase, kind: 'stage.log.' + m.params.entry.source, text: (m.params.entry.text + ' ' + (m.params.entry.url || '')).slice(0, 300) });
+    }
+  };
+  cdp.handlers.add(stageHandler);
+  const SS = (mth, prm) => cdp.send(mth, prm, stageSid);
+  const evalStage = async (expr) => {
+    const r = await SS('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error('stage eval failed: ' + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text));
+    return r.result.value;
+  };
+  const untilStage = async (expr, timeout) => {
+    const end = Date.now() + (timeout || 5000);
+    while (Date.now() < end) {
+      if (await evalStage(expr)) return true;
+      await sleep(80);
+    }
+    return false;
+  };
+
+  try {
+    await SS('Page.enable');
+    await SS('Runtime.enable');
+    await SS('Log.enable');
+    await SS('Network.enable');
+    await SS('Network.setBypassServiceWorker', { bypass: true });
+    await SS('Network.setCacheDisabled', { cacheDisabled: true });
+    await SS('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await SS('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+    const stageLoaded = cdp.waitFor((m) => m.sessionId === stageSid && m.method === 'Page.loadEventFired', 15000, 'load stage.html');
+    await SS('Page.navigate', { url: BASE + 'stage.html' });
+    await stageLoaded;
+    await sleep(300);
+
+    // Bring Host to front to interact via real pointer events
+    await cdp.send('Target.activateTarget', { targetId: hostTargetId });
+    await sleep(150);
+
+    const idleCheck = await evaluate(`({
+      stageVideoOn: window.__aiuDeck.stageVideo() === true,
+      toggleText: document.getElementById('btnStageVideoToggle').textContent.trim(),
+      togglePressed: document.getElementById('btnStageVideoToggle').getAttribute('aria-pressed'),
+      keepAliveIdle: window.__aiuDeck.keepAlive()
+    })`);
+    const stageIdle = await evalStage(`({
+      ytSrc: document.getElementById('stageYoutubeFrame').getAttribute('src'),
+      ytHidden: document.getElementById('stageYoutubeWrap').hidden,
+      artHidden: document.getElementById('stageArt').hidden
+    })`);
+    check(G, 'a0 Stage Video toggle defaults ON; idle Stage keeps #stageYoutubeFrame at about:blank and keep-alive idle',
+      idleCheck.stageVideoOn && idleCheck.toggleText === 'Stage Video: ON' && idleCheck.togglePressed === 'true' &&
+      !idleCheck.keepAliveIdle.active && stageIdle.ytSrc === 'about:blank' && stageIdle.ytHidden && !stageIdle.artHidden,
+      Object.assign({}, idleCheck, stageIdle));
+
+    // Queue YT track + Suno track and start YT playback via real pointer click
+    await evaluate(`(() => {
+      document.getElementById('inputSunoUrl').value = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ\\nhttps://suno.com/song/77777777-7777-4777-8777-777777777777';
+      return true;
+    })()`);
+    await click('#btnFetchAndSubmit');
+    await sleep(300);
+    await click('#btnAdvanceNext');
+    await until('window.__aiuDeck.player.mode === "youtube"', 4000);
+    await untilStage('document.getElementById("stageYoutubeFrame").getAttribute("src").includes("dQw4w9WgXcQ")', 4000);
+    await sleep(300);
+
+    const probeFrameExpr = (id) => `(() => {
+      const f = document.getElementById(${JSON.stringify(id)});
+      if (!f) return { found: false };
+      f.scrollIntoView({ block: 'center' });
+      const r = f.getBoundingClientRect();
+      let op = 1;
+      for (let e = f; e; e = e.parentElement) op *= Number(getComputedStyle(e).opacity);
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      return {
+        found: true,
+        width: Math.round(r.width * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+        aspect: Math.round((r.width / Math.max(1, r.height)) * 1000) / 1000,
+        opacity: op,
+        centerHitId: hit ? (hit.id || hit.tagName) : null,
+        unobstructed: hit === f,
+        src: f.getAttribute('src') || ''
+      };
+    })()`;
+
+    const hostYtDesktop = await evaluate(probeFrameExpr('youtubeEmbedFrame'));
+    const keepAlivePlay = await evaluate('window.__aiuDeck.keepAlive()');
+    const stageYtActive = await evalStage(`(() => {
+      const p = ${probeFrameExpr('stageYoutubeFrame')};
+      p.artHidden = document.getElementById('stageArt').hidden;
+      p.wrapHidden = document.getElementById('stageYoutubeWrap').hidden;
+      p.status = document.getElementById('stageStatus').textContent.trim();
+      return p;
+    })()`);
+
+    // Also verify mobile 412x915 Host 16:9 YouTube geometry, then restore desktop
+    await viewport('mobile');
+    await sleep(150);
+    const hostYtMobile = await evaluate(probeFrameExpr('youtubeEmbedFrame'));
+    await viewport('desktop');
+    await sleep(150);
+
+    check(G, 'a1 Host active yt-* renders unobstructed 16:9 #youtubeEmbedFrame (width>=280, height>=157, opacity 1, elementFromPoint===#youtubeEmbedFrame) on desktop & mobile + Web Audio keep-alive 0.00001 active',
+      hostYtDesktop.unobstructed && hostYtDesktop.width >= 280 && hostYtDesktop.height >= 157 &&
+      Math.abs(hostYtDesktop.aspect - 16 / 9) < 0.05 && hostYtDesktop.opacity === 1 &&
+      hostYtMobile.unobstructed && hostYtMobile.width >= 280 && hostYtMobile.height >= 157 &&
+      Math.abs(hostYtMobile.aspect - 16 / 9) < 0.05 && hostYtMobile.opacity === 1 &&
+      keepAlivePlay.active && Math.abs(keepAlivePlay.gain - 0.00001) < 1e-8,
+      { desktop: hostYtDesktop, mobile: hostYtMobile, keepAlive: keepAlivePlay });
+
+    const stageParamsOk = /https:\/\/www\.youtube\.com\/embed\/dQw4w9WgXcQ\?autoplay=1&mute=1&controls=0&rel=0&playsinline=1&enablejsapi=1&start=\d+/.test(stageYtActive.src);
+    check(G, 'a2 Stage mounts muted synced 16:9 #stageYoutubeFrame (autoplay=1&mute=1&controls=0&rel=0&playsinline=1&enablejsapi=1&start=<elapsed>) unobstructed with cover art hidden',
+      stageParamsOk && stageYtActive.artHidden && !stageYtActive.wrapHidden &&
+      stageYtActive.unobstructed && stageYtActive.width >= 280 && stageYtActive.height >= 157 &&
+      Math.abs(stageYtActive.aspect - 16 / 9) < 0.05 && stageYtActive.opacity === 1,
+      stageYtActive);
+
+    // Pause on Host -> Host stays unobstructed 16:9 AND Stage receives pauseVideo postMessage
+    const getStageYtCommands = () => evalStage(`new Promise((resolve) => {
+      const f = document.getElementById('stageYoutubeFrame');
+      if (!f || !f.contentWindow) { resolve([]); return; }
+      const onMsg = (e) => {
+        if (e.data && e.data.type === 'aiu-yt-commands') {
+          removeEventListener('message', onMsg);
+          resolve(e.data.commands || []);
+        }
+      };
+      addEventListener('message', onMsg);
+      f.contentWindow.postMessage('aiu-get-commands', '*');
+      setTimeout(() => { removeEventListener('message', onMsg); resolve([]); }, 1200);
+    })`);
+
+    await click('#btnPauseResume');
+    await untilStage('document.getElementById("stageStatus").textContent.trim() === "PAUSED / CUED"', 3000);
+    await sleep(150);
+    const hostYtPaused = await evaluate(probeFrameExpr('youtubeEmbedFrame'));
+    const cmdsPaused = await getStageYtCommands();
+    await click('#btnPauseResume');
+    await untilStage('document.getElementById("stageStatus").textContent.trim() === "NOW PLAYING"', 3000);
+    await sleep(150);
+    const cmdsResumed = await getStageYtCommands();
+
+    check(G, 'a3 Pause keeps Host 16:9 video unobstructed and sends pauseVideo to Stage #stageYoutubeFrame; Resume sends playVideo',
+      hostYtPaused.unobstructed && hostYtPaused.width >= 280 && hostYtPaused.height >= 157 &&
+      cmdsPaused.some((c) => c.includes('pauseVideo')) && cmdsResumed.some((c) => c.includes('playVideo')),
+      { hostPausedUnobstructed: hostYtPaused.unobstructed, cmdsPaused, cmdsResumed });
+
+    // Toggle Stage Video OFF -> about:blank; toggle ON -> re-mounts muted with start=<elapsed>; non-YT & Stop -> about:blank + keep-alive stopped
+    await sleep(1100);
+    await click('#btnStageVideoToggle');
+    await untilStage('document.getElementById("stageYoutubeFrame").getAttribute("src") === "about:blank"', 3000);
+    const stageToggleOff = await evalStage('({ src: document.getElementById("stageYoutubeFrame").getAttribute("src"), wrapHidden: document.getElementById("stageYoutubeWrap").hidden, artHidden: document.getElementById("stageArt").hidden })');
+    await click('#btnStageVideoToggle');
+    await untilStage('document.getElementById("stageYoutubeFrame").getAttribute("src").includes("dQw4w9WgXcQ")', 3000);
+    const stageToggleOnSrc = await evalStage('document.getElementById("stageYoutubeFrame").getAttribute("src")');
+    const startMatch = /[?&]start=(\d+)/.exec(stageToggleOnSrc);
+    const startElapsed = startMatch ? Number(startMatch[1]) : -1;
+
+    await click('#btnAdvanceNext');
+    await until('window.__aiuDeck.player.mode === "embed"', 4000);
+    await untilStage('document.getElementById("stageYoutubeFrame").getAttribute("src") === "about:blank"', 3000);
+    const stageOnSuno = await evalStage('document.getElementById("stageYoutubeFrame").getAttribute("src")');
+
+    await click('#btnStopBroadcast');
+    const afterStop = await evaluate('({ mode: window.__aiuDeck.player.mode, keepAlive: window.__aiuDeck.keepAlive() })');
+    const stageOnStop = await evalStage('document.getElementById("stageYoutubeFrame").getAttribute("src")');
+
+    check(G, 'a4 Stage #stageYoutubeFrame blanks to about:blank on toggle OFF, non-YT, and Stop; re-mounts synced start=<elapsed> on toggle ON; Stop halts Web Audio keep-alive',
+      stageToggleOff.src === 'about:blank' && stageToggleOff.wrapHidden && !stageToggleOff.artHidden &&
+      startElapsed >= 1 && stageOnSuno === 'about:blank' && stageOnStop === 'about:blank' &&
+      afterStop.mode === null && !afterStop.keepAlive.active,
+      { stageToggleOff, startElapsed, stageOnSuno, stageOnStop, keepAliveAfterStop: afterStop.keepAlive });
+
+    // (b) Background Auto-Next + 0 Hold stall + 0 HOST CONNECTION LOST while index.html is hidden behind stage.html
+    await click('#btnReset');
+    await click('#btnResetConfirm');
+    await sleep(200);
+    await evaluate(`(() => {
+      document.getElementById('inputSunoUrl').value = [
+        'https://www.youtube.com/watch?v=ytdur000001',
+        'https://suno.com/song/88888888-8888-4888-8888-888888888888',
+        'https://suno.com/song/99999999-9999-4999-8999-999999999999'
+      ].join('\\n');
+      return true;
+    })()`);
+    await click('#btnFetchAndSubmit');
+    await until('window.__aiuDeck.getState().tracks.length === 3 && window.__aiuDeck.getState().tracks[1].durationSeconds === 1', 4000);
+    if (!(await evaluate('window.__aiuDeck.autoNext()'))) await click('#btnAutoToggle');
+
+    // Start Track 1 (yt-ytdur000001) via real gesture, then immediately bring stage.html to front so index.html is hidden
+    await click('#btnAdvanceNext');
+    await until('window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === "yt-ytdur000001"', 3000);
+
+    // Focus stage.html tab -> index.html becomes hidden in real Chromium
+    await cdp.send('Target.activateTarget', { targetId: stageTargetId });
+    await sleep(200);
+    const hostHiddenAtStart = await evaluate(`(() => {
+      window.__rafWhileHidden = 0;
+      requestAnimationFrame(() => { window.__rafWhileHidden++; });
+      return { hidden: document.hidden, vis: document.visibilityState };
+    })()`);
+
+    const bgStart = Date.now();
+    const statusSamples = [];
+    let holdEverTrue = false;
+    let sawTrack2At = 0;
+    let sawTrack3At = 0;
+    let capturedYtDuration = null;
+
+    while (Date.now() - bgStart < 13500) {
+      await sleep(250);
+      const stSample = await evalStage('({ status: document.getElementById("stageStatus").textContent.trim(), title: document.getElementById("stageTitle").textContent.trim() })');
+      statusSamples.push(stSample.status);
+      const hSample = await evaluate(`(() => {
+        const s = window.__aiuDeck.getState();
+        const t1 = s.tracks.find((t) => t.songUuid === 'yt-ytdur000001');
+        return {
+          hidden: document.hidden,
+          hold: !!window.__aiuDeck.player.embedHold,
+          npUuid: s.nowPlaying ? s.nowPlaying.songUuid : null,
+          t1Dur: t1 ? t1.durationSeconds : null,
+          workerTicks: window.__aiuDeck.player.workerTicks || 0,
+          rafWhileHidden: window.__rafWhileHidden || 0
+        };
+      })()`);
+      if (hSample.hold) holdEverTrue = true;
+      if (hSample.t1Dur) capturedYtDuration = hSample.t1Dur;
+      if (!sawTrack2At && hSample.npUuid === '88888888-8888-4888-8888-888888888888') sawTrack2At = Date.now() - bgStart;
+      if (!sawTrack3At && hSample.npUuid === '99999999-9999-4999-8999-999999999999') {
+        sawTrack3At = Date.now() - bgStart;
+        // Stay hidden at least >6s total so we exceed stage.js's 5000ms freshness window before finishing
+        if (Date.now() - bgStart >= 6500) break;
+      }
+    }
+
+    await untilStage('document.getElementById("stageTitle").textContent.includes("99999999")', 3000);
+    const finalStageTitle = await evalStage('document.getElementById("stageTitle").textContent.trim()');
+    const finalHost = await evaluate('({ hidden: document.hidden, vis: document.visibilityState, raf: window.__rafWhileHidden || 0, workerTicks: window.__aiuDeck.player.workerTicks || 0 })');
+    const lostCount = statusSamples.filter((s) => s === 'HOST CONNECTION LOST').length;
+
+    check(G, 'b1 YouTube infoDelivery info.duration captured into track.durationSeconds while index.html is hidden behind stage.html',
+      hostHiddenAtStart.hidden === true && hostHiddenAtStart.vis === 'hidden' && capturedYtDuration === 2,
+      { hostHiddenAtStart, capturedYtDuration, finalHost });
+
+    check(G, 'b2 Hidden Host Auto-Next advances Track 1 (YT wall-clock) -> Track 2 (Suno) -> Track 3 on time with 0 Hold stall and 0 HOST CONNECTION LOST across >10s hidden window',
+      sawTrack2At > 1500 && sawTrack2At < 5500 && sawTrack3At > 7500 && sawTrack3At < 13500 &&
+      !holdEverTrue && lostCount === 0 && /99999999/.test(finalStageTitle),
+      { sawTrack2AtMs: sawTrack2At, sawTrack3AtMs: sawTrack3At, holdEverTrue, lostCount, samplesChecked: statusSamples.length, finalStageTitle, rafWhileHidden: finalHost.raf, workerTicks: finalHost.workerTicks });
+
+    await cdp.send('Target.activateTarget', { targetId: hostTargetId });
+    await click('#btnReset');
+    await click('#btnResetConfirm');
+    await sleep(150);
+    const keepAliveAfterReset = await evaluate('window.__aiuDeck.keepAlive()');
+    check(G, 'b3 Reset also stops Web Audio keep-alive', !keepAliveAfterReset.active, keepAliveAfterReset);
+  } finally {
+    cdp.handlers.delete(stageHandler);
+    try { await cdp.send('Target.closeTarget', { targetId: stageTargetId }); } catch (e) {}
+    await cdp.send('Target.activateTarget', { targetId: hostTargetId });
+  }
+
+  const mine = errors.slice(errBefore);
+  check(G, 'a 0 console errors / 0 page errors across 2-window Host + Stage run', mine.length === 0, mine.length ? mine.slice(0, 5) : 'console=0 page=0');
+}
+
 // ---------- palette matrix ----------
 function paletteMatrix() {
   const surfaces = { '#07050D': 'surface-0', '#0D0915': 'surface-1', '#191129': 'surface-2' };
@@ -1281,7 +1588,7 @@ function paletteMatrix() {
 
 // ---------- main ----------
 // Default 90s; slower machines can raise it with VERIFY_TIMEOUT_S (run-browser-verify.sh passes it on).
-const LIMIT_S = Number(process.env.VERIFY_TIMEOUT_S) > 0 ? Number(process.env.VERIFY_TIMEOUT_S) : 90;
+const LIMIT_S = Number(process.env.VERIFY_TIMEOUT_S) > 0 ? Number(process.env.VERIFY_TIMEOUT_S) : 150;
 const hardStop = setTimeout(() => { console.log('HARD STOP at ' + (LIMIT_S - 1) + 's'); shutdown(124); }, (LIMIT_S - 1) * 1000);
 try {
   paletteMatrix();
@@ -1296,6 +1603,7 @@ try {
     await v51KintsugiScenario(vp);
     await submitScenario(vp);
   }
+  await v601HotfixScenario();
 } catch (err) {
   check('harness', 'run completed', false, String(err && err.stack || err).slice(0, 600));
 }
