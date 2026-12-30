@@ -332,11 +332,12 @@
       border-color: #ED6B83;
     }
     .hw-btn-crimson:hover:not(:disabled) { background-color: var(--crimson-hover); }
-    .hw-btn-gold, #btnPauseResume, .host-drop-btn, #syncChip, #countQueued {
+    .hw-btn-gold, #btnPauseResume, .host-drop-btn, #syncChip, #countQueued, #countPartyPlaylist {
       background-color: var(--indigo);
       color: var(--text);
       border: 1px solid var(--indigo-edge);
     }
+    #partyPlaylistSection { background-image: linear-gradient(120deg, #9E142B1A, #6246AD20 62%, transparent); }
     .hw-btn-gold:hover:not(:disabled), #btnPauseResume:hover:not(:disabled),
     .host-drop-btn:hover { background-color: #402B7B; }
     #btnMarkFailed, #btnReset, #npExternalLink {
@@ -422,7 +423,7 @@
       .deck-header-row .deck-brand-sub { font-size: .48rem; }
       .deck-brand-badge { display: none; }
       .hw-on-air { padding-inline: .35rem; font-size: .55rem; }
-      #activePlaylistSection h2 { font-size: 10px; letter-spacing: 0; }
+      #activePlaylistSection h2, #partyPlaylistSection h2 { font-size: 10px; letter-spacing: 0; }
       #btnCopyList { padding-inline: .4rem; }
       #addLinkForm > div { flex-direction: column; align-items: stretch; }
       #addLinkForm #inputSunoUrl { flex: auto; min-height: 3rem; }
@@ -710,8 +711,9 @@
     </section>
     </div>
 
-    <!-- 3. Always-Visible Active Playlist + Collapsible Played / Failed Drawer -->
-    <section id="activePlaylistSection" class="kintsugi-panel rounded-2xl p-3 flex-1 flex flex-col gap-2.5 min-w-0 lg:sticky lg:top-16 lg:max-h-[calc(100vh-5.5rem)]">
+    <!-- 3. Always-Visible Active Playlist + Collapsible Played / Failed Drawer + Live-DJ Playlist Maker -->
+    <div class="flex flex-col gap-3 min-w-0">
+    <section id="activePlaylistSection" class="kintsugi-panel rounded-2xl p-3 flex flex-col gap-2.5 min-w-0">
       <svg class="kintsugi-corner kintsugi-corner-tl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
         <path d="M2 2 L16 12 L24 8 L42 22 L54 18" stroke="#9984DC" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
         <path d="M16 12 L11 28 L19 42 L14 56" stroke="#E8DEFF" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -762,9 +764,8 @@
 
           <!-- Played toolbar -->
           <div id="playedToolbar" class="hidden flex flex-col gap-2 px-1 pb-2 border-b border-slate-800">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button id="btnExportSetlist" type="button" disabled data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Export Setlist</button>
-              <button id="btnSendSunoPlaylist" type="button" class="hw-btn hw-btn-crimson text-[11px] uppercase px-2.5">Send to Suno Playlist</button>
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <span class="text-[11px] text-slate-300 font-medium">Tap + Playlist on any row to backfill Party Playlist</span>
               <button id="btnClearPlayed" type="button" aria-label="Clear played history (tap twice)" class="hw-btn hw-btn-obsidian text-[11px] uppercase px-2.5 ml-auto">Clear</button>
             </div>
           </div>
@@ -783,6 +784,52 @@
         </div>
       </details>
     </section>
+
+    <!-- 4. Live-DJ Playlist Maker (persistent partyPlaylist state, independent of historical Played backlog) -->
+    <section id="partyPlaylistSection" class="kintsugi-panel rounded-2xl p-3 flex flex-col gap-2.5 min-w-0">
+      <svg class="kintsugi-corner kintsugi-corner-tl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 12 L24 8 L42 22 L54 18" stroke="#9984DC" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 12 L11 28 L19 42 L14 56" stroke="#E8DEFF" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M24 8 L31 15 L29 25" stroke="#BA2E4E" stroke-width="1" stroke-linecap="round"/>
+        <path d="M5 18 L18 24 L33 34" stroke="#9E142B" stroke-opacity="0.7" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-tr" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L18 11 L28 7 L46 20" stroke="#9984DC" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M18 11 L13 26 L21 39" stroke="#E8DEFF" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M7 20 L22 27" stroke="#9E142B" stroke-opacity="0.65" stroke-width="0.9" stroke-linecap="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-bl" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L15 13 L25 10 L38 21" stroke="#BA2E4E" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M15 13 L10 30 L17 44" stroke="#9984DC" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <svg class="kintsugi-corner kintsugi-corner-br" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false" style="pointer-events:none">
+        <path d="M2 2 L16 14 L27 11 L44 23" stroke="#9984DC" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 14 L12 29 L20 43" stroke="#E8DEFF" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+        <div class="flex items-center gap-2 min-w-0">
+          <h2 class="text-xs sm:text-sm font-bold text-white uppercase tracking-wide truncate">Party Playlist Maker</h2>
+          <span id="countPartyPlaylist" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-mono font-bold">0</span>
+        </div>
+        <button id="btnAutoPlaylistPlayed" type="button" aria-pressed="true" data-state="on" title="Auto-Add on Played is ON — playable tracks auto-append when they transition to Played" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">Auto-Add Played: ON</button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button id="btnCaptureStableQueue" type="button" class="hw-btn hw-btn-crimson text-[11px] uppercase px-2.5">Capture Stable Queue</button>
+        <button id="btnClearPartyPlaylist" type="button" class="hw-btn hw-btn-obsidian text-[11px] uppercase px-2.5">New / Clear Playlist</button>
+      </div>
+
+      <div id="partyPlaylistContainer" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-0.5"></div>
+
+      <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800">
+        <button id="btnCopyPartySunoUrls" type="button" data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Copy Suno URLs</button>
+        <button id="btnCopyPartySetlist" type="button" data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Copy Full Setlist</button>
+        <button id="btnExportSetlist" type="button" disabled data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Export Setlist</button>
+        <button id="btnSendSunoPlaylist" type="button" data-last-copied="" class="hw-btn hw-btn-crimson text-[11px] uppercase px-2.5">Send to Suno Playlist</button>
+      </div>
+    </section>
+    </div>
 
   <aside id="v6Side" class="v6-stack">
 <section class="v6-panel v6-stack"><div class="eyebrow">Stage editorial</div><h2>Live metadata &amp; lyrics</h2><div class="v6-grid"><label>Title<input id="v6Title"></label><label>Artist / handle<input id="v6Artist"></label></div><label>Cover art HTTPS URL<input id="v6Cover" type="url"></label><label>Lyrics (empty = Instrumental)<textarea id="v6Lyrics" rows="6"></textarea></label><div class="v6-grid"><label>Scroll pace, px/s<input id="v6Pace" type="number" min="0" max="100" value="20"></label><label>Timing offset, seconds<input id="v6Offset" type="number" min="-600" max="600" value="0"></label></div><p class="eyebrow">Suno clock is estimated; adjust offset/pace while live. Native/YouTube use reported time.</p><button type="button" id="v6Apply" class="broadcast-button primary">Apply to stage</button></section>
@@ -828,6 +875,7 @@
       const STREAM_ENABLED = false;
 
       const STORAGE_KEY = 'aiu_a57_dj_deck_v2';
+      const PARTY_PLAYLIST_KEY = 'aiu_party_playlist_v1';
       const CACHE_KEY = 'aiu_resolve_cache_v2';
       const OLD_CACHE_KEYS = ['aiu_resolve_cache_v1'];
       const SETTINGS = {
@@ -838,6 +886,7 @@
         auto: 'aiu_auto_advance',
         autoNext: 'aiu_auto_next_v2',
         stageVideo: 'aiu_stage_video',
+        autoPlaylistPlayed: 'aiu_auto_playlist_played_v1',
         syncMeta: 'aiu_sync_meta',
         writes: 'aiu_kv_writes'
       };
@@ -845,6 +894,7 @@
       // Settings (Worker URL, host key, Auto-Next, sync meta) and other origin keys stay.
       const RESET_KEYS = [
         STORAGE_KEY,                 // current local deck state
+        PARTY_PLAYLIST_KEY,          // live-DJ party playlist maker state
         'aiu_a57_dj_spike_state_v1', // N-1 legacy deck state
         'aiu_suno_playback_deck',    // N-1 legacy deck state
         'aiu_guest_requests',        // N-1 legacy key
@@ -932,6 +982,8 @@
       const lockedStreams = {}; // songUuid -> true when /stream refused it this session
       let autoAdvance = false; // Auto-Next. OFF = Pause on End.
       let stageVideo = true; // Muted YouTube video mirror on Viewer Stage (default ON).
+      let partyPlaylist = []; // Persistent Live-DJ Party Playlist (never seeded from historical Played backlog).
+      let autoPlaylistPlayed = true; // Auto-Add on Played (default ON).
       const activeObjectUrls = new Set();
 
       // Queue sync
@@ -980,6 +1032,24 @@
         stageToggle.title = stageVideo
           ? 'Stage Video is ON (muted YouTube video mirrored to Viewer Stage) — click to turn OFF'
           : 'Stage Video is OFF (cover art shown on Viewer Stage) — click to turn ON';
+      }
+
+      function parseAutoPlaylistPlayedSetting(raw) {
+        if (raw === null || raw === undefined || raw === '') return true;
+        const norm = String(raw).trim().toLowerCase();
+        if (norm === 'off' || norm === 'false' || norm === '0') return false;
+        return true;
+      }
+
+      function syncAutoPlaylistPlayedToggle() {
+        const btn = document.getElementById('btnAutoPlaylistPlayed');
+        if (!btn) return;
+        btn.textContent = 'Auto-Add Played: ' + (autoPlaylistPlayed ? 'ON' : 'OFF');
+        btn.setAttribute('aria-pressed', autoPlaylistPlayed ? 'true' : 'false');
+        btn.dataset.state = autoPlaylistPlayed ? 'on' : 'off';
+        btn.title = autoPlaylistPlayed
+          ? 'Auto-Add on Played is ON — playable tracks auto-append when they transition to Played'
+          : 'Auto-Add on Played is OFF — click to auto-append tracks when they transition to Played';
       }
 
       function ensureWorkerDefault() {
@@ -1451,6 +1521,9 @@
         autoAdvance = lsGet(SETTINGS.autoNext) === 'on';
         stageVideo = parseStageVideoSetting(lsGet(SETTINGS.stageVideo));
         syncStageVideoToggle();
+        autoPlaylistPlayed = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.autoPlaylistPlayed));
+        syncAutoPlaylistPlayedToggle();
+        loadPartyPlaylist();
         try {
           const meta = JSON.parse(lsGet(SETTINGS.syncMeta) || '{}');
           sync.lastServerAt = typeof meta.lastServerAt === 'number' ? meta.lastServerAt : 0;
@@ -1881,6 +1954,7 @@
         if (typeof res.lyrics === 'string' && res.lyrics.trim() && track.hostLyricsOverride !== true) {
           track.lyrics = res.lyrics.slice(0, 30000);
         }
+        syncPartyPlaylistMetaFromTrack(track);
       }
 
       function needsMeta(track) {
@@ -1953,6 +2027,7 @@
           if (typeof data.title !== 'string' || !data.title.trim() || findTrack(track.id) !== track) return;
           track.title = data.title.trim();
           syncNowPlayingMeta(track);
+          syncPartyPlaylistMetaFromTrack(track);
           saveState();
           renderQueue();
         } catch (err) { /* Offline or unavailable: keep the local title. */ }
@@ -3016,7 +3091,18 @@
         // Host can put the countdown on Hold while a short link resolves.
         // Finish that lookup, but do not switch songs after the pause request.
         if (opts && opts.auto && (!autoAdvance || player.embedHold)) return false;
+        const wasPlayedIds = new Set();
+        state.tracks.forEach(function (t) {
+          if (t && t.status === 'played') wasPlayedIds.add(t.id);
+        });
         Slots.commitPlayed(state, track, Date.now());
+        if (autoPlaylistPlayed) {
+          state.tracks.forEach(function (t) {
+            if (t && t.status === 'played' && !wasPlayedIds.has(t.id)) {
+              appendPartyPlaylistTrack(t);
+            }
+          });
+        }
         trimPlayed();
         startPlayback(track, opts);
         saveState();
@@ -3366,11 +3452,13 @@
                   '</div>' +
                 '</div>';
 
-              let actions = '<div class="flex items-center justify-between gap-1.5">';
+              let actions = '<div class="flex items-center justify-between gap-1.5 flex-wrap">';
               if (track.status === 'played') {
+                const canPartyAdd = ttype !== 'placeholder' && !!partyCanonicalKey(track);
                 actions +=
-                  '<div class="flex items-center gap-1.5">' +
+                  '<div class="flex items-center gap-1.5 flex-wrap">' +
                     '<button type="button" data-action="requeue-played" data-id="' + id + '" class="' + BTN + 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">+ Queue again</button>' +
+                    (canPartyAdd ? '<button type="button" data-action="add-party-playlist" data-id="' + id + '" class="' + BTN + 'bg-slate-800 hover:bg-slate-700 text-violet-200 border border-slate-700">+ Playlist</button>' : '') +
                     (ttype === 'file' || ttype === 'placeholder' ? '' : '<a href="' + escapeHtml(track.originalUrl) + '" target="_blank" rel="noopener noreferrer" class="tap inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YouTube ↗' : 'Suno ↗') + '</a>') +
                   '</div>' + RM.replace('ID', function () { return id; });
               } else {
@@ -3399,6 +3487,7 @@
         }
         if (focused && focused.isConnected && focused.closest('form[data-link-id]')) focused.focus({ preventScroll: true });
         renderPreCue();
+        renderPartyPlaylist();
         mountPreCueEmbed();
         const cueEdit = $v6('v6CueEdit');
         const cueEditRow = state.preCue && findTrack(state.preCue.id);
@@ -3502,6 +3591,15 @@
           saveState();
           renderQueue();
           setStatus('Queued "' + track.title + '" again at the end of Active Playlist', 'info');
+        } else if (action === 'add-party-playlist') {
+          const res = appendPartyPlaylistTrack(track);
+          if (res.added) {
+            showToast('Added "' + track.title + '" to Party Playlist', 'info');
+          } else if (res.reason === 'duplicate') {
+            showToast('Already in Party Playlist: "' + track.title + '"', 'info');
+          } else {
+            showToast('Cannot add URL-less or failed row to Party Playlist', 'warn');
+          }
         } else if (action === 'move-up' || action === 'move-down') {
           const queuedIndices = [];
           state.tracks.forEach(function (t, i) {
@@ -3919,12 +4017,371 @@
         }, 1800);
       }
 
-      // EXPORT SETLIST is only available once at least one track has been played.
+      // ---------- Live-DJ Party Playlist Maker (aiu_party_playlist_v1) ----------
+
+      function normalizePartyHttpUrl(raw) {
+        const safe = Slots.safeHttpUrl(raw);
+        if (!safe) return '';
+        try {
+          const u = new URL(safe);
+          if (u.username || u.password) return '';
+          const host = u.hostname.toLowerCase().replace(/^(?:www|m|music)\./, '');
+          if (host === 'suno.com' || host === 'suno.ai' || host === 'app.suno.ai') {
+            const mUuid = u.pathname.match(/\/(?:song|embed)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+            if (mUuid) return 'https://suno.com/song/' + mUuid[1].toLowerCase();
+            const mShort = u.pathname.match(/^\/s\/([A-Za-z0-9_-]{4,32})/);
+            if (mShort) return 'https://suno.com/s/' + mShort[1];
+          }
+          if (host === 'youtu.be') {
+            const mYt = u.pathname.match(/^\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+            if (mYt) return 'https://www.youtube.com/watch?v=' + mYt[1];
+          }
+          if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+            const vParam = u.searchParams.get('v');
+            if (vParam && YT_VID_RE.test(vParam)) return 'https://www.youtube.com/watch?v=' + vParam;
+            const mPath = u.pathname.match(/^\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+            if (mPath) return 'https://www.youtube.com/watch?v=' + mPath[1];
+          }
+          u.hash = '';
+          const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+          return u.protocol.toLowerCase() + '//' + u.host.toLowerCase() + path + u.search;
+        } catch (err) {
+          return '';
+        }
+      }
+
+      function partyCanonicalKey(track) {
+        if (!track || typeof track !== 'object') return null;
+        if (track.status === 'failed') return null;
+        const ttype = trackTypeOf(track);
+        if (ttype === 'placeholder') return null;
+        const su = String(track.songUuid || '').trim();
+        if (UUID_RE_FULL.test(su)) return su.toLowerCase();
+        const vid = youtubeIdOf(track);
+        if (vid) return 'yt-' + vid;
+        if (YT_ID_RE.test(su)) return 'yt-' + su.slice(3);
+        const normUrl = normalizePartyHttpUrl(track.canonicalUrl || track.url || track.originalUrl || '');
+        if (ttype === 'suno') {
+          const extracted = Slots.extractUuid(track.clipId)
+            || Slots.extractUuid(track.sunoId)
+            || Slots.extractUuid(normUrl)
+            || Slots.extractUuid(su);
+          if (extracted) return extracted;
+          if (SHORT_ID_RE.test(su)) return 'https://suno.com/s/' + su.slice(6);
+          if (normUrl) return normUrl;
+          return null;
+        }
+        if (ttype === 'youtube') {
+          const mYt = normUrl.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+          if (mYt) return 'yt-' + mYt[1];
+          return normUrl || null;
+        }
+        if (ttype === 'file') {
+          return isFileId(su) ? su : null;
+        }
+        return normUrl || null;
+      }
+
+      function buildPartyEntry(track) {
+        const key = partyCanonicalKey(track);
+        if (!key) return null;
+        const ttype = trackTypeOf(track);
+        const su = String(track.songUuid || '').trim();
+        const vid = youtubeIdOf(track) || (key.indexOf('yt-') === 0 ? key.slice(3) : '');
+        const uuid = UUID_RE_FULL.test(key) ? key : (ttype === 'suno' ? (Slots.extractUuid(track.clipId) || Slots.extractUuid(su)) : null);
+        const shortMatch = SHORT_ID_RE.test(su) ? su.slice(6) : (typeof track.shortCode === 'string' && track.shortCode ? track.shortCode : '');
+        let canonicalUrl = '';
+        if (ttype === 'suno') {
+          if (uuid) canonicalUrl = 'https://suno.com/song/' + uuid;
+          else if (shortMatch) canonicalUrl = 'https://suno.com/s/' + shortMatch;
+          else canonicalUrl = normalizePartyHttpUrl(track.canonicalUrl || track.url || track.originalUrl || '');
+        } else if (ttype === 'youtube') {
+          canonicalUrl = vid ? 'https://www.youtube.com/watch?v=' + vid : normalizePartyHttpUrl(track.canonicalUrl || track.url || track.originalUrl || '');
+        }
+        const dur = validDuration(track.durationSeconds) ? track.durationSeconds : null;
+        const cover = typeof track.coverUrl === 'string' && /^https:\/\//.test(track.coverUrl) ? track.coverUrl : null;
+        const entry = {
+          key: key,
+          songUuid: uuid || (vid ? 'yt-' + vid : su || key),
+          trackType: ttype,
+          source: ttype,
+          title: decodeEntities(String(track.title || '').trim()) || (vid ? 'YouTube · ' + vid : uuid ? placeholderTitle(uuid) : 'Untitled'),
+          artist: String(track.artist || '').trim() || (ttype === 'youtube' ? 'YouTube' : ttype === 'file' ? 'Local Audio' : DEFAULT_ARTIST),
+          originalUrl: canonicalUrl,
+          url: canonicalUrl,
+          canonicalUrl: canonicalUrl,
+          clipId: uuid || null,
+          durationSeconds: dur,
+          coverUrl: cover,
+          startedAt: typeof track.startedAt === 'number' && Number.isFinite(track.startedAt) ? track.startedAt : null,
+          addedAt: typeof track.addedAt === 'number' && Number.isFinite(track.addedAt) ? track.addedAt : Date.now()
+        };
+        if (vid) entry.youtubeId = vid;
+        if (shortMatch) entry.shortCode = shortMatch;
+        return entry;
+      }
+
+      function savePartyPlaylist() {
+        lsSet(PARTY_PLAYLIST_KEY, partyPlaylist.length ? JSON.stringify(partyPlaylist) : null);
+        syncExportSetlistButton();
+      }
+
+      function loadPartyPlaylist() {
+        // NEVER auto-dump pre-existing historical Played rows on load.
+        partyPlaylist = [];
+        try {
+          const raw = lsGet(PARTY_PLAYLIST_KEY);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) return;
+          const seen = Object.create(null);
+          parsed.forEach(function (item) {
+            const entry = buildPartyEntry(item);
+            if (!entry || seen[entry.key]) return;
+            seen[entry.key] = true;
+            partyPlaylist.push(entry);
+          });
+        } catch (err) {
+          partyPlaylist = [];
+        }
+      }
+
+      function findPartyEntryIndex(key, shortCode) {
+        for (let i = 0; i < partyPlaylist.length; i++) {
+          const e = partyPlaylist[i];
+          if (!e) continue;
+          if (e.key === key) return i;
+          if (shortCode && (e.shortCode === shortCode || e.key === 'https://suno.com/s/' + shortCode)) return i;
+        }
+        return -1;
+      }
+
+      function syncPartyPlaylistMetaFromTrack(track) {
+        const next = buildPartyEntry(track);
+        if (!next) return false;
+        const idx = findPartyEntryIndex(next.key, next.shortCode);
+        if (idx === -1) return false;
+        const cur = partyPlaylist[idx];
+        const dupIdx = partyPlaylist.findIndex(function (e, i) { return e && i !== idx && e.key === next.key; });
+        if (dupIdx !== -1) {
+          partyPlaylist.splice(idx, 1);
+          savePartyPlaylist();
+          renderPartyPlaylist();
+          return true;
+        }
+        let changed = false;
+        if (cur.key !== next.key) { cur.key = next.key; changed = true; }
+        if (cur.songUuid !== next.songUuid) { cur.songUuid = next.songUuid; changed = true; }
+        if (cur.clipId !== next.clipId) { cur.clipId = next.clipId; changed = true; }
+        if (cur.url !== next.url) { cur.url = cur.originalUrl = cur.canonicalUrl = next.url; changed = true; }
+        if (next.title && cur.title !== next.title && !/^Suno (?:track|link|song) · |^YouTube · /.test(next.title)) {
+          cur.title = next.title;
+          changed = true;
+        }
+        if (next.artist && cur.artist !== next.artist && next.artist !== DEFAULT_ARTIST) {
+          cur.artist = next.artist;
+          changed = true;
+        }
+        if (next.durationSeconds && cur.durationSeconds !== next.durationSeconds) {
+          cur.durationSeconds = next.durationSeconds;
+          changed = true;
+        }
+        if (next.coverUrl && cur.coverUrl !== next.coverUrl) {
+          cur.coverUrl = next.coverUrl;
+          changed = true;
+        }
+        if (changed) {
+          savePartyPlaylist();
+          renderPartyPlaylist();
+        }
+        return changed;
+      }
+
+      function appendPartyPlaylistTrack(track, opts) {
+        opts = opts || {};
+        const entry = buildPartyEntry(track);
+        if (!entry) return { added: false, reason: 'ineligible', entry: null };
+        const existingIdx = findPartyEntryIndex(entry.key, entry.shortCode);
+        if (existingIdx !== -1) {
+          syncPartyPlaylistMetaFromTrack(track);
+          return { added: false, reason: 'duplicate', entry: partyPlaylist[existingIdx] || entry };
+        }
+        entry.addedAt = Date.now();
+        partyPlaylist.push(entry);
+        if (!opts.deferSave) {
+          savePartyPlaylist();
+          renderPartyPlaylist();
+        }
+        return { added: true, reason: 'added', entry: entry };
+      }
+
+      function captureStableQueueToPartyPlaylist() {
+        Slots.seal(state);
+        const np = state.nowPlaying ? (findTrack(state.nowPlaying.id) || state.nowPlaying) : null;
+        const cue = state.preCue && (!np || state.preCue.id !== np.id) ? (findTrack(state.preCue.id) || state.preCue) : null;
+        const activeQueue = Slots.remainingPlaylist(state);
+        const snapshotRows = [];
+        if (np) snapshotRows.push(np);
+        if (cue) snapshotRows.push(cue);
+        activeQueue.forEach(function (t) { if (t) snapshotRows.push(t); });
+
+        let added = 0;
+        let skippedDup = 0;
+        snapshotRows.forEach(function (t) {
+          const res = appendPartyPlaylistTrack(t, { deferSave: true });
+          if (res.added) added += 1;
+          else if (res.reason === 'duplicate') skippedDup += 1;
+        });
+        if (added > 0) {
+          savePartyPlaylist();
+          renderPartyPlaylist();
+          const btn = document.getElementById('btnCaptureStableQueue');
+          flashCopiedGold(btn, 'CAPTURED +' + added + ' ✓');
+          showToast('Captured ' + added + ' track(s) into Party Playlist' + (skippedDup ? ' (' + skippedDup + ' already in playlist)' : ''), 'info');
+        } else if (skippedDup > 0) {
+          showToast('All ' + skippedDup + ' playable queue track(s) are already in Party Playlist', 'info');
+        } else {
+          showToast('No playable tracks in queue to capture', 'warn');
+        }
+        return { added: added, skipped: skippedDup, total: partyPlaylist.length };
+      }
+
+      function removePartyPlaylistItem(key) {
+        const idx = partyPlaylist.findIndex(function (e) { return e && e.key === key; });
+        if (idx === -1) return false;
+        const removed = partyPlaylist.splice(idx, 1)[0];
+        savePartyPlaylist();
+        renderPartyPlaylist();
+        setStatus('Removed "' + removed.title + '" from Party Playlist', 'info');
+        offerUndo('Removed "' + removed.title + '" from Party Playlist', function () {
+          if (partyPlaylist.some(function (e) { return e && e.key === removed.key; })) return;
+          partyPlaylist.splice(Math.min(idx, partyPlaylist.length), 0, removed);
+          savePartyPlaylist();
+          renderPartyPlaylist();
+          setStatus('Restored "' + removed.title + '" to Party Playlist', 'info');
+        });
+        return true;
+      }
+
+      function clearPartyPlaylist() {
+        if (!partyPlaylist.length) {
+          lsSet(PARTY_PLAYLIST_KEY, null);
+          syncExportSetlistButton();
+          renderPartyPlaylist();
+          showToast('Party Playlist is already empty', 'info');
+          return;
+        }
+        const removed = partyPlaylist.slice();
+        partyPlaylist = [];
+        savePartyPlaylist();
+        renderPartyPlaylist();
+        setStatus('Cleared Party Playlist (' + removed.length + ' track(s))', 'info');
+        offerUndo('Cleared Party Playlist (' + removed.length + ' track(s))', function () {
+          removed.forEach(function (item) {
+            if (!partyPlaylist.some(function (e) { return e && e.key === item.key; })) {
+              partyPlaylist.push(item);
+            }
+          });
+          savePartyPlaylist();
+          renderPartyPlaylist();
+          setStatus('Restored Party Playlist (' + partyPlaylist.length + ' track(s))', 'info');
+        });
+      }
+
+      function partySunoUrls() {
+        const urls = [];
+        const seen = Object.create(null);
+        partyPlaylist.forEach(function (entry) {
+          if (!entry || entry.trackType !== 'suno') return;
+          const u = entry.clipId
+            ? 'https://suno.com/song/' + entry.clipId
+            : (/^https:\/\/suno\.com\/(?:song|s)\//i.test(entry.url || '') ? entry.url : '');
+          if (u && !seen[u]) {
+            seen[u] = true;
+            urls.push(u);
+          }
+        });
+        return urls;
+      }
+
+      function copyPartySunoUrls() {
+        const btn = document.getElementById('btnCopyPartySunoUrls');
+        const urls = partySunoUrls();
+        if (!urls.length) {
+          showToast('No Suno URLs in Party Playlist yet', 'warn');
+          return;
+        }
+        const text = urls.join('\n');
+        if (btn) btn.dataset.lastCopied = text;
+        copyTextSyncBranch(text);
+        flashCopiedGold(btn, 'COPIED ✓');
+        setStatus('Copied ' + urls.length + ' Suno URL(s) from Party Playlist', 'info');
+      }
+
+      function copyPartyFullSetlist() {
+        const btn = document.getElementById('btnCopyPartySetlist');
+        if (!partyPlaylist.length) {
+          showToast('Party Playlist is empty', 'warn');
+          return;
+        }
+        const text = AiuSlots.formatPlayedSetlistText(partyPlaylist);
+        if (btn) btn.dataset.lastCopied = text;
+        copyTextSyncBranch(text);
+        flashCopiedGold(btn, 'COPIED ✓');
+        setStatus('Copied Full Setlist (' + partyPlaylist.length + ' track(s))', 'info');
+      }
+
+      function renderPartyPlaylist() {
+        const countEl = document.getElementById('countPartyPlaylist');
+        if (countEl) countEl.textContent = String(partyPlaylist.length);
+        syncAutoPlaylistPlayedToggle();
+        syncExportSetlistButton();
+        const container = document.getElementById('partyPlaylistContainer');
+        if (!container) return;
+        container.innerHTML = '';
+        if (partyPlaylist.length === 0) {
+          const emptyDiv = document.createElement('div');
+          emptyDiv.className = 'rounded-xl bg-slate-950/60 border border-dashed border-slate-800 p-2.5 text-center text-xs text-slate-400';
+          emptyDiv.textContent = 'Party Playlist is empty. Playable tracks auto-add on Played, or click Capture Stable Queue.';
+          container.appendChild(emptyDiv);
+          return;
+        }
+        const BTN = 'px-2.5 rounded-lg text-[11px] font-bold transition ';
+        partyPlaylist.forEach(function (entry, idx) {
+          const row = document.createElement('div');
+          row.className = 'party-playlist-row rounded-xl bg-slate-950 border border-slate-800 p-2 flex items-center justify-between gap-2';
+          row.dataset.partyKey = entry.key;
+          const ttype = entry.trackType || 'suno';
+          const typeTag = ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : '';
+          const badge = '<span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30">#' + (idx + 1) + typeTag + '</span>';
+          const linkHtml = entry.url
+            ? '<a href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener noreferrer" class="tap shrink-0 inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YT ↗' : 'Suno ↗') + '</a>'
+            : '';
+          row.innerHTML =
+            '<div class="flex items-center gap-2 min-w-0 flex-1">' +
+              coverArtHtml(entry, 'cover-art-sm') +
+              '<div class="min-w-0 flex-1">' +
+                '<div class="flex items-center gap-1.5 min-w-0">' +
+                  badge +
+                  '<p class="text-xs font-bold text-white truncate flex-1 min-w-0">' + escapeHtml(entry.title) + '</p>' +
+                  (entry.durationSeconds ? '<span class="track-runtime runtime-pill">' + fmtRuntime(entry.durationSeconds) + '</span>' : '') +
+                '</div>' +
+                '<p class="text-[11px] text-slate-400 truncate">' + escapeHtml(entry.artist || DEFAULT_ARTIST) + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<div class="flex items-center gap-1.5 shrink-0">' +
+              linkHtml +
+              '<button type="button" data-party-remove="' + escapeHtml(entry.key) + '" aria-label="Remove ' + escapeHtml(entry.title) + ' from Party Playlist" class="' + BTN + 'bg-slate-900 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700">✕</button>' +
+            '</div>';
+          container.appendChild(row);
+        });
+      }
+
+      // EXPORT SETLIST is available whenever partyPlaylist has at least one track.
       function syncExportSetlistButton() {
         const btn = document.getElementById('btnExportSetlist');
         if (!btn) return;
-        const hasPlayed = state.tracks.some(function (t) { return t && t.status === 'played'; });
-        btn.disabled = !hasPlayed;
+        btn.disabled = partyPlaylist.length === 0;
       }
 
       function playedInPlayOrder() {
@@ -3946,18 +4403,17 @@
 
       function exportPlayedSetlist() {
         const btn = document.getElementById('btnExportSetlist');
-        const played = playedInPlayOrder();
         if (btn && btn.disabled) return;
-        if (!played.length) {
-          showToast('Nothing played yet', 'warn');
+        if (!partyPlaylist.length) {
+          showToast('Nothing in Party Playlist yet', 'warn');
           return;
         }
-        const setlistText = AiuSlots.formatPlayedSetlistText(played);
+        const setlistText = AiuSlots.formatPlayedSetlistText(partyPlaylist);
         if (btn) btn.dataset.lastCopied = setlistText;
         copyTextSyncBranch(setlistText);
         flashCopiedGold(btn, 'COPIED ✓');
 
-        const payload = AiuSlots.buildPlayedSunoPayload(played);
+        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist);
         const dateStr = new Date().toISOString().slice(0, 10);
         const filename = 'aiu-setlist-' + dateStr + '.json';
         try {
@@ -3986,8 +4442,7 @@
           setTimeout(function () { btn.disabled = false; }, 1500);
         }
 
-        const played = playedInPlayOrder();
-        const payload = AiuSlots.buildPlayedSunoPayload(played);
+        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist);
         if (!payload.sunoClipIds.length) {
           showToast('No played Suno tracks to export yet', 'warn');
           return;
@@ -4004,7 +4459,8 @@
           }, window.location.origin);
           showToast('Sent ' + payload.sunoClipIds.length + ' Suno track(s) to Local Suno Bridge', 'info');
         } else {
-          const setlistText = AiuSlots.formatPlayedSetlistText(played);
+          const setlistText = AiuSlots.formatPlayedSetlistText(partyPlaylist);
+          if (btn) btn.dataset.lastCopied = setlistText;
           copyTextSyncBranch(setlistText);
           showToast('Local Suno Bridge extension not detected — setlist copied to clipboard', 'warn');
         }
@@ -4126,6 +4582,7 @@
         state.preCue = null;
         state.lastMountedUuid = null;
         state.activeTab = 'played';
+        partyPlaylist = [];
         // 4. Clear current + N-1 list/queue/history keys only.
         RESET_KEYS.forEach(function (k) { lsSet(k, null); });
         // 5. Re-render the empty states.
@@ -4520,7 +4977,7 @@
           inp.addEventListener('change', () => {
             const value = inp.value.trim();
             if (key !== 'originalUrl') {
-              if (value) { track[key] = value.slice(0, 600); track.hostOverride = true; saveState(); renderQueue(); }
+              if (value) { track[key] = value.slice(0, 600); track.hostOverride = true; syncPartyPlaylistMetaFromTrack(track); saveState(); renderQueue(); }
               return;
             }
             if (track.resolving) { setStatus('Wait for current lookup before replacing URL', 'warn'); inp.value = track.originalUrl || ''; return; }
@@ -4612,6 +5069,7 @@
         row.hostOverride = true;
         row.hostCoverOverride = true;
         syncNowPlayingMeta(row);
+        syncPartyPlaylistMetaFromTrack(row);
         saveState();
         renderQueue();
         v6Broadcast();
@@ -4623,7 +5081,10 @@
         blankPreCueEmbed();
         if (state.nowPlaying) {
           const row = findTrack(state.nowPlaying.id);
-          if (row && row.status === 'playing') row.status = 'played';
+          if (row && row.status === 'playing') {
+            row.status = 'played';
+            if (autoPlaylistPlayed) appendPartyPlaylistTrack(row);
+          }
         }
         state.nowPlaying = null;
         player.mode = null;
@@ -4858,6 +5319,22 @@
         document.getElementById('btnPauseResume').addEventListener('click', togglePauseResume);
         document.getElementById('btnExportSetlist').addEventListener('click', exportPlayedSetlist);
         document.getElementById('btnSendSunoPlaylist').addEventListener('click', sendToSunoPlaylist);
+        document.getElementById('btnAutoPlaylistPlayed').addEventListener('click', function () {
+          autoPlaylistPlayed = !autoPlaylistPlayed;
+          lsSet(SETTINGS.autoPlaylistPlayed, autoPlaylistPlayed ? 'on' : 'off');
+          syncAutoPlaylistPlayedToggle();
+          setStatus(autoPlaylistPlayed ? 'Auto-Add Played ON — playable tracks auto-append to Party Playlist' : 'Auto-Add Played OFF — manual capture or + Playlist only', 'info');
+        });
+        document.getElementById('btnCaptureStableQueue').addEventListener('click', captureStableQueueToPartyPlaylist);
+        document.getElementById('btnClearPartyPlaylist').addEventListener('click', clearPartyPlaylist);
+        document.getElementById('btnCopyPartySunoUrls').addEventListener('click', copyPartySunoUrls);
+        document.getElementById('btnCopyPartySetlist').addEventListener('click', copyPartyFullSetlist);
+        document.getElementById('partyPlaylistContainer').addEventListener('click', function (e) {
+          const rmBtn = e.target.closest('button[data-party-remove]');
+          if (!rmBtn) return;
+          const key = rmBtn.getAttribute('data-party-remove');
+          if (key) removePartyPlaylistItem(key);
+        });
         document.getElementById('btnClearPlayed').addEventListener('click', function () {
           armOrRun(this, clearPlayed);
         });
@@ -5029,6 +5506,9 @@
         autoNext: function () { return autoAdvance; },
         stageVideo: function () { return stageVideo; },
         parseStageVideoSetting: parseStageVideoSetting,
+        partyPlaylist: function () { return partyPlaylist.slice(); },
+        autoPlaylistPlayed: function () { return autoPlaylistPlayed; },
+        partyCanonicalKey: partyCanonicalKey,
         keepAlive: function () {
           return {
             active: !!player.keepAliveGain,

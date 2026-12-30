@@ -2,8 +2,8 @@
    Same-origin static files only, all paths relative to this file (./), so the
    app runs from any folder. Worker / API requests are network-only: they are
    never answered from or written to the cache. */
-// Broadcast suite v6.0.2 (locked stage column tracks, zero-ghosting compositor isolation, Stage Video toggle default ON) on Studio v5.0. This origin also hosts other apps.
-const CACHE = 'aiu-deck-shell-v12';
+// Broadcast suite v6.1.0 (Live-DJ Party Playlist Maker, Auto-Add on Played, Capture Stable Queue) on Studio v5.0. This origin also hosts other apps.
+const CACHE = 'aiu-deck-shell-v13';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|inbox\/ingest|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 

@@ -1053,15 +1053,15 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV12: swText.includes('aiu-deck-shell-v12'),
+      swHasV13: swText.includes('aiu-deck-shell-v13'),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v12, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v13, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV12 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV13 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');
@@ -1200,16 +1200,21 @@ async function v51KintsugiScenario(vp) {
   check(G, 'v9 WCAG AA >= 4.5:1 across kintsugi main, Played drawer, and Reset dialog',
     allC.failures.length === 0, { textNodesChecked: allC.checked, minRatio: allC.min, minAt: allC.minAt, failures: allC.failures.slice(0, 6) });
 
-  // Clear played (tap twice) disables EXPORT SETLIST again; confirmed Reset + reload stays disabled
+  // Clear played (tap twice) keeps partyPlaylist intact until #btnClearPartyPlaylist clears it; confirmed Reset + reload stays disabled
   await evaluate('document.getElementById("historyDrawer").open = true; true');
   await click('#tabPlayed');
   await click('#btnClearPlayed');
   await click('#btnClearPlayed');
   await sleep(150);
-  const expCleared = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, disabled: document.getElementById("btnClearPlayed") && document.getElementById("btnExportSetlist").disabled }))()');
-  check(G, 'e5 EXPORT SETLIST disabled again after played history is cleared',
-    expCleared.played === 0 && expCleared.disabled === true, expCleared);
+  const keptAfterClearPlayed = await evaluate('({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, party: window.__aiuDeck.partyPlaylist().length, disabled: document.getElementById("btnExportSetlist").disabled })');
   await evaluate('document.getElementById("historyDrawer").open = false; true');
+  await click('#btnClearPartyPlaylist');
+  await sleep(150);
+  const expCleared = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, party: window.__aiuDeck.partyPlaylist().length, disabled: document.getElementById("btnClearPlayed") && document.getElementById("btnExportSetlist").disabled }))()');
+  check(G, 'e5 clearing Played keeps Party Playlist intact; New / Clear Playlist disables EXPORT SETLIST again',
+    keptAfterClearPlayed.played === 0 && keptAfterClearPlayed.party >= 1 && keptAfterClearPlayed.disabled === false &&
+    expCleared.played === 0 && expCleared.party === 0 && expCleared.disabled === true,
+    { keptAfterClearPlayed, expCleared });
   await click('#btnReset');
   await click('#btnResetConfirm');
   await sleep(150);

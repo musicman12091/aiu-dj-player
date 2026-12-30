@@ -8,7 +8,8 @@
      node tests/verify-broadcast-v6.cjs            (CHROME=/path/to/chrome and PORT=8766 are optional) */
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
-const { mkdirSync, existsSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { mkdirSync, existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { loadWorker, fulfillFromWorker, KEY, PLAYLIST, PLAYLIST_SONGS, lyricsFor } = require('./lib-worker-fixture.cjs');
 
@@ -25,9 +26,19 @@ const passed = [];
 const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
 (async () => {
+  // ---- Static & repo guard: 0 diffs in tools/discord-link-catcher/ and worker/, sw.js v13, 0 backdrop-filter
+  const catcherWorkerDiff = execFileSync('git', ['diff', '4ae3da1', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
+  const catcherWorkerStatus = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(catcherWorkerDiff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 4ae3da1');
+  assert.equal(catcherWorkerStatus, '', 'tools/discord-link-catcher/ and worker/ must have 0 untracked/dirty files');
+  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v13';/);
+  const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
+  assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
+  ok('0 diffs in tools/discord-link-catcher/ and worker/, sw.js v13, 0 backdrop-filter blur');
+
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
-  const args = ['--no-sandbox', '--disable-dev-shm-usage'];
+  const args = ['--no-sandbox', '--disable-dev-shm-usage', '--disable-site-isolation-trials', '--disable-features=site-per-process,IsolateOrigins'];
   const chrome = process.env.CHROME && existsSync(process.env.CHROME) ? process.env.CHROME : undefined;
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args })
     .catch(() => chromium.launch({ channel: 'chrome', headless: true, args }));
@@ -42,6 +53,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
       if (u.hostname.includes('youtube.com') && u.pathname.startsWith('/oembed')) return route.fulfill({ status: 200, json: {}, headers: { 'access-control-allow-origin': '*' } });
       if (u.hostname.includes('youtube.com')) return route.fulfill({ contentType: 'text/html', body: '<script>window.commands=[];addEventListener("message",e=>{commands.push(e.data)})</script>' });
       if (/\.(jpe?g|png|webp)$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+      if (req.resourceType() === 'script' || /\.m?js$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
       return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><p>Provider fixture (test only)</p>' });
     });
 
@@ -297,7 +309,172 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.equal(await frameSrc('youtubeEmbedFrame'), 'about:blank');
     for (let i = 0; i < 30 && JSON.parse(W.kv.value('queue:v1')).data.tracks.length; i++) await sleep(500);
     assert.equal(JSON.parse(W.kv.value('queue:v1')).data.tracks.length, 0);
-    ok('Reset blanks players and publishes the empty set');
+    assert.equal(await host.evaluate(() => window.__aiuDeck.partyPlaylist().length), 0);
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_party_playlist_v1')), null);
+    ok('Reset blanks players, clears partyPlaylist, and publishes the empty set');
+
+    // ---- v6.1.0 Live-DJ Playlist Maker: 0 historical Played dump on load (200 old Played rows) + manual + Playlist backfill
+    await host.locator('#v6Connect').click(); // disconnect so local playlist maker tests don't spam publish timers
+    await host.evaluate(() => {
+      const hist = Array.from({ length: 200 }, (_, i) => {
+        const hex = String(i).padStart(12, '0');
+        const uuid = '50000000-0000-4000-8000-' + hex;
+        return {
+          id: 'trk_hist_' + i,
+          songUuid: uuid,
+          trackType: 'suno',
+          source: 'suno',
+          title: 'Historical Track ' + (i + 1),
+          artist: '@ArchiveDJ',
+          originalUrl: 'https://suno.com/song/' + uuid,
+          status: 'played',
+          titled: true,
+          durationSeconds: 150,
+          startedAt: 1700000000000 + i * 1000
+        };
+      });
+      localStorage.removeItem('aiu_party_playlist_v1');
+      localStorage.removeItem('aiu_auto_playlist_played_v1');
+      localStorage.setItem('aiu_a57_dj_deck_v2', JSON.stringify({
+        activeTab: 'played',
+        nowPlaying: null,
+        preCue: null,
+        submissionsOpen: true,
+        tracks: hist
+      }));
+    });
+    await host.reload();
+    await host.waitForFunction(() => !!window.__aiuDeck);
+    assert.equal((await host.locator('#countPlayed').textContent()).trim(), '200');
+    assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '0');
+    assert.equal(await host.evaluate(() => window.__aiuDeck.partyPlaylist().length), 0, 'NEVER auto-dump pre-existing historical Played rows on load');
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_party_playlist_v1')), null);
+    assert.equal(await host.locator('#btnExportSetlist').isDisabled(), true);
+    assert.equal(await host.locator('#btnAutoPlaylistPlayed').getAttribute('aria-pressed'), 'true');
+    assert.equal(await host.evaluate(() => window.__aiuDeck.autoPlaylistPlayed()), true);
+
+    await host.evaluate(() => { document.getElementById('historyDrawer').open = true; });
+    const firstBackfillBtn = host.locator('#historyListContainer button[data-action="add-party-playlist"]').first();
+    await firstBackfillBtn.click();
+    assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '1');
+    await firstBackfillBtn.click(); // duplicate manual click must dedup
+    assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '1');
+    assert.equal(await host.evaluate(() => window.__aiuDeck.partyPlaylist()[0].songUuid), '50000000-0000-4000-8000-000000000199');
+    await host.locator('#btnClearPartyPlaylist').click();
+    assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '0');
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_party_playlist_v1')), null);
+    assert.equal((await host.locator('#countPlayed').textContent()).trim(), '200', 'clearing Party Playlist keeps historical Played rows intact');
+    await host.locator('#btnReset').click();
+    await host.locator('#btnResetConfirm').click();
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 0);
+    ok('0 historical Played dump (200 old rows kept out of partyPlaylist), manual + Playlist backfill & dedup, New / Clear Playlist');
+
+    // ---- v6.1.0 Auto-Add on Played: skips URL-less title cards and Failed rows, appends playable in chronological order, respects toggle OFF
+    await host.locator('#inputSunoUrl').fill([
+      'Silent Intro - @Host',
+      'https://suno.com/song/' + A,
+      'https://suno.com/song/' + B2,
+      'https://www.youtube.com/watch?v=' + YT,
+      'https://suno.com/song/' + C
+    ].join('\n'));
+    await host.locator('#btnFetchAndSubmit').click();
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 5 && !document.querySelector('#btnFetchAndSubmit').disabled);
+
+    await host.locator('#btnAdvanceNext').click(); // Now Playing = Silent Intro (placeholder)
+    await host.waitForFunction(() => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.trackType === 'placeholder');
+    await host.locator('#btnAdvanceNext').click(); // Silent Intro -> Played, Now Playing = A
+    await host.waitForFunction((a) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === a, A);
+    assert.equal(await host.evaluate(() => window.__aiuDeck.getState().tracks.filter((t) => t.status === 'played').length), 1);
+    assert.equal(await host.evaluate(() => window.__aiuDeck.partyPlaylist().length), 0, 'URL-less title-card placeholder skipped on Played transition');
+
+    await host.locator('#btnAdvanceNext').click(); // A -> Played, Now Playing = B2
+    await host.waitForFunction((b) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === b, B2);
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A]);
+
+    // Mark B2 Failed (tap twice): B2 -> Failed (skipped), Now Playing advances to YT
+    await host.locator('#btnMarkFailed').click();
+    await host.locator('#btnMarkFailed').click();
+    await host.waitForFunction((yt) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === 'yt-' + yt, YT);
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A], 'Failed track skipped');
+
+    await host.locator('#btnAdvanceNext').click(); // YT -> Played, Now Playing = C
+    await host.waitForFunction((c) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === c, C);
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT]);
+
+    // Toggle Auto-Add Played OFF: stopping C moves C -> Played without auto-appending
+    await host.locator('#btnAutoPlaylistPlayed').click();
+    assert.equal(await host.locator('#btnAutoPlaylistPlayed').getAttribute('aria-pressed'), 'false');
+    await host.locator('#btnStopBroadcast').click();
+    assert.equal(await host.evaluate((c) => window.__aiuDeck.getState().tracks.find((t) => t.songUuid === c).status, C), 'played');
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT]);
+    await host.locator('#btnAutoPlaylistPlayed').click();
+    assert.equal(await host.locator('#btnAutoPlaylistPlayed').getAttribute('aria-pressed'), 'true');
+    await host.locator('#btnReset').click();
+    await host.locator('#btnResetConfirm').click();
+    await host.waitForFunction(() => window.__aiuDeck.partyPlaylist().length === 0);
+    ok('Played auto-append: chronological order, skips URL-less placeholders & Failed, respects #btnAutoPlaylistPlayed toggle');
+
+    // ---- v6.1.0 Capture Stable Queue: [Now Playing, Pre-cue / Up Next, ...Active Queue] order + dedup when Now Playing finishes + exports
+    await host.locator('#inputSunoUrl').fill([
+      'https://suno.com/song/' + A,
+      'https://suno.com/song/' + B2,
+      'Break Card - @Host',
+      'https://www.youtube.com/watch?v=' + YT,
+      'https://suno.com/song/' + D
+    ].join('\n'));
+    await host.locator('#btnFetchAndSubmit').click();
+    await host.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 5 && !document.querySelector('#btnFetchAndSubmit').disabled);
+
+    await host.locator('#btnAdvanceNext').click(); // Now Playing = A, Pre-cue = B2
+    await host.waitForFunction((a) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === a, A);
+    // Swap YouTube into Pre-cue / Up Next so arranged order is: Now Playing = A, Up Next = yt-YT, Active Queue = [B2, Break Card (placeholder), D]
+    await host.locator('#queueListContainer .playlist-row').filter({ hasText: 'YouTube' }).first().locator('button[data-action="swap-up-next"]').click();
+    await host.waitForFunction((yt) => window.__aiuDeck.getState().preCue && window.__aiuDeck.getState().preCue.songUuid === 'yt-' + yt, YT);
+
+    await host.locator('#btnCaptureStableQueue').click();
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT, B2, D]);
+    assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '4');
+    assert.deepEqual(await host.evaluate(() => JSON.parse(localStorage.getItem('aiu_party_playlist_v1')).map((e) => e.key)), [A, 'yt-' + YT, B2, D]);
+
+    // Advance twice so Now Playing A and Up Next yt-YT both finish -> transition into Played; order MUST NOT scramble or duplicate!
+    await host.locator('#btnAdvanceNext').click(); // A -> Played, Now Playing = yt-YT
+    await host.waitForFunction((yt) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === 'yt-' + yt, YT);
+    await host.locator('#btnAdvanceNext').click(); // yt-YT -> Played, Now Playing = B2
+    await host.waitForFunction((b) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === b, B2);
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT, B2, D], 'order never scrambles and dedup skips tracks already captured');
+
+    // Per-row remove on B2 -> [A, yt-YT, D]
+    await host.locator('#partyPlaylistContainer button[data-party-remove="' + B2 + '"]').click();
+    assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT, D]);
+    assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '3');
+
+    // Copy Suno URLs, Copy Full Setlist, #btnExportSetlist, and #btnSendSunoPlaylist wired to partyPlaylist
+    await host.locator('#btnCopyPartySunoUrls').click();
+    assert.equal(await host.locator('#btnCopyPartySunoUrls').getAttribute('data-last-copied'), ['https://suno.com/song/' + A, 'https://suno.com/song/' + D].join('\n'));
+    await host.locator('#btnCopyPartySetlist').click();
+    const fullSetlist = await host.locator('#btnCopyPartySetlist').getAttribute('data-last-copied');
+    assert.match(fullSetlist, new RegExp('1\\.[\\s\\S]*' + A + '[\\s\\S]*2\\.[\\s\\S]*' + YT + '[\\s\\S]*3\\.[\\s\\S]*' + D));
+    await host.locator('#btnExportSetlist').click();
+    assert.equal(await host.locator('#btnExportSetlist').getAttribute('data-last-copied'), fullSetlist);
+
+    await host.evaluate(() => {
+      window.__exportedSunoBridge = null;
+      document.documentElement.dataset.aiuSunoBridge = 'ready';
+      window.addEventListener('message', (e) => {
+        if (e.data && e.data.type === 'AIU_EXPORT_SUNO_PLAYLIST') window.__exportedSunoBridge = e.data;
+      });
+    });
+    await host.locator('#btnSendSunoPlaylist').click();
+    await host.waitForFunction(() => !!window.__exportedSunoBridge);
+    const bridgeMsg = await host.evaluate(() => window.__exportedSunoBridge);
+    assert.deepEqual(bridgeMsg.sunoClipIds, [A, D]);
+    assert.equal(bridgeMsg.tracks.length, 3);
+
+    await host.locator('#btnReset').click();
+    await host.locator('#btnResetConfirm').click();
+    await host.waitForFunction(() => window.__aiuDeck.partyPlaylist().length === 0);
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_party_playlist_v1')), null);
+    ok('Capture Stable Queue exact [Now Playing, Up Next, ...Active Queue] order, dedup on finish, per-row remove, and Suno/Setlist exports');
 
     await host.setViewportSize({ width: 1280, height: 720 });
     await host.screenshot({ path: join(SHOTS, 'v6-host-1280x720.png'), fullPage: true });
