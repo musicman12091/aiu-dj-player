@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AIU Suno Playlist Bridge",
-  "version": "6.1.1",
-  "description": "Syncs your AIU Host Deck Party Playlist directly into a real playlist on your open, logged-in suno.com tab. Zero stored tokens.",
+  "version": "6.1.2",
+  "description": "Syncs your AIU Host Deck Party Playlist directly into a real playlist on your open, logged-in suno.com tab. Unpublished songs are blocked by default. Zero stored tokens.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "AIU Suno Playlist Bridge"

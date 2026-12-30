@@ -26,15 +26,15 @@ const passed = [];
 const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
 (async () => {
-  // ---- Static & repo guard: 0 diffs in tools/discord-link-catcher/ and worker/, sw.js v13, 0 backdrop-filter
+  // ---- Static & repo guard: 0 diffs in tools/discord-link-catcher/ and worker/, sw.js v15, 0 backdrop-filter
   const catcherWorkerDiff = execFileSync('git', ['diff', '4ae3da1', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
   const catcherWorkerStatus = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
   assert.equal(catcherWorkerDiff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 4ae3da1');
   assert.equal(catcherWorkerStatus, '', 'tools/discord-link-catcher/ and worker/ must have 0 untracked/dirty files');
-  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v14';/);
+  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v15';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/discord-link-catcher/ and worker/, sw.js v14, 0 backdrop-filter blur');
+  ok('0 diffs in tools/discord-link-catcher/ and worker/, sw.js v15, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
@@ -457,18 +457,38 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await host.locator('#btnExportSetlist').click();
     assert.equal(await host.locator('#btnExportSetlist').getAttribute('data-last-copied'), fullSetlist);
 
+    // v6.1.2: a bridge that does not announce contract v15 (an old extension build) gets nothing.
     await host.evaluate(() => {
       window.__exportedSunoBridge = null;
+      window.__exportedSunoBridgeCount = 0;
       document.documentElement.dataset.aiuSunoBridge = 'ready';
       window.addEventListener('message', (e) => {
-        if (e.data && e.data.type === 'AIU_EXPORT_SUNO_PLAYLIST') window.__exportedSunoBridge = e.data;
+        if (e.data && e.data.type === 'AIU_EXPORT_SUNO_PLAYLIST') { window.__exportedSunoBridge = e.data; window.__exportedSunoBridgeCount += 1; }
       });
     });
+    await host.locator('#btnSendSunoPlaylist').click();
+    await host.waitForFunction(() => /older than v6\.1\.2/.test(document.querySelector('#deckToast').textContent));
+    assert.equal(await host.evaluate(() => window.__exportedSunoBridgeCount), 0, 'pre-v15 bridge receives no sync call');
+    assert.equal((await host.locator('#sunoBridgeBadge').textContent()).trim(), 'Bridge: Update Needed');
+
+    await host.evaluate(() => { document.documentElement.dataset.aiuSunoBridgeSchema = '15'; });
     await host.locator('#btnSendSunoPlaylist').click();
     await host.waitForFunction(() => !!window.__exportedSunoBridge);
     const bridgeMsg = await host.evaluate(() => window.__exportedSunoBridge);
     assert.deepEqual(bridgeMsg.sunoClipIds, [A, D]);
     assert.equal(bridgeMsg.tracks.length, 3);
+    // v15 calls are tagged, carry the Vault Shield default (ON), and lock the button while in flight.
+    assert.equal(bridgeMsg.schemaVersion, 15);
+    assert.equal(bridgeMsg.publicOnly, true);
+    assert.deepEqual(bridgeMsg.allSunoClipIds, [A, D]);
+    assert.equal(await host.evaluate(() => document.documentElement.dataset.partyPlaylistVersion), 'v15');
+    assert.equal(await host.locator('#btnPublicOnlySuno').getAttribute('aria-pressed'), 'true');
+    assert.equal(await host.locator('#btnSendSunoPlaylist').isDisabled(), true);
+    assert.equal((await host.locator('#btnSendSunoPlaylist').textContent()).trim(), 'Syncing 0/2...');
+    // A double-click (or any extra click) while a sync is in flight sends nothing more.
+    await host.locator('#btnSendSunoPlaylist').dispatchEvent('click');
+    await host.locator('#btnSendSunoPlaylist').dispatchEvent('click');
+    assert.equal(await host.evaluate(() => window.__exportedSunoBridgeCount), 1, 'one sync call for a double-click');
 
     await host.locator('#btnReset').click();
     await host.locator('#btnResetConfirm').click();

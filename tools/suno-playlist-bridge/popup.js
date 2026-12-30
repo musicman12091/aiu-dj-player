@@ -26,7 +26,7 @@ function renderStatus(st) {
 
   if (sunoOk && decks > 0) {
     $('state').textContent = 'Ready · Live Suno Playlist Sync active';
-    $('hint').textContent = 'Your AIU Host Deck can create and update playlists directly in your signed-in suno.com tab. Zero tokens stored.';
+    $('hint').textContent = 'Your AIU Host Deck can create and update playlists directly in your signed-in suno.com tab. Unpublished songs stay out unless the deck turns Vault Shield off. Zero tokens stored.';
   } else if (!st.sunoTabOpen) {
     $('state').textContent = 'Open suno.com to enable playlist sync';
     $('hint').textContent = 'Keep one signed-in https://suno.com tab open in this browser window.';
@@ -41,7 +41,8 @@ function renderStatus(st) {
   const stats = st.stats || {};
   $('stats').textContent =
     'Session: ' + (stats.syncs || 0) + ' sync(s) · ' + (stats.added || 0) + ' track(s) added' +
-    (stats.created ? ' · ' + stats.created + ' playlist(s) created' : '');
+    (stats.created ? ' · ' + stats.created + ' playlist(s) created' : '') +
+    (stats.blocked ? ' · ' + stats.blocked + ' unpublished/trashed blocked' : '');
 
   const last = st.lastSync;
   const lastEl = $('lastSync');

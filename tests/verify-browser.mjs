@@ -1053,15 +1053,104 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV14: swText.includes('aiu-deck-shell-v14'),
+      swHasV15: swText.includes("const CACHE = 'aiu-deck-shell-v15';"),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v14, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v15, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV14 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV15 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+
+  // (1b) v6.1.2: sw v15 controls the deck and serves a real navigation network-first (no stale cached shell).
+  // This harness normally bypasses the service worker so its network mocks see every request. For this one
+  // check the bypass is lifted: the deck is loaded through the worker, then an iframe navigation is made inside
+  // its scope. workerStart > 0 means the worker's fetch handler answered the navigation. The deck entry in the
+  // cache must match the file the server has right now. The bypass is restored straight after.
+  await evaluate('Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(r, 8000))]).then(() => true)');
+  await S('Network.setBypassServiceWorker', { bypass: false });
+  await navigate(BASE + 'index.html?swnav=1');
+  await sleep(400);
+  const swNav = await evaluate(`(async () => {
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(() => r(null), 6000))]);
+    for (let i = 0; i < 40 && !navigator.serviceWorker.controller; i++) await new Promise((r) => setTimeout(r, 100));
+    const topNav = performance.getEntriesByType('navigation')[0];
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:10px;height:10px;border:0';
+    const loaded = new Promise((r) => { frame.onload = () => r(true); setTimeout(() => r(false), 6000); });
+    frame.src = './__seed?navprobe=' + Date.now();
+    document.body.appendChild(frame);
+    const ok = await loaded;
+    let workerStart = 0, title = '';
+    try {
+      const nav = frame.contentWindow.performance.getEntriesByType('navigation')[0];
+      workerStart = nav ? nav.workerStart : 0;
+      title = frame.contentDocument.title;
+    } catch (e) { title = 'ERR ' + e.message; }
+    frame.remove();
+    const names = await caches.keys();
+    const cache = await caches.open('aiu-deck-shell-v15');
+    const liveText = await (await fetch('./index.html', { cache: 'no-store' })).text();
+    let cachedText = '';
+    for (let i = 0; i < 20; i++) {
+      const cachedDeck = await cache.match('./index.html');
+      cachedText = cachedDeck ? await cachedDeck.text() : '';
+      if (cachedText === liveText) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const seedCached = !!(await cache.match('./__seed')) || (await cache.keys()).some((k) => k.url.indexOf('__seed') !== -1 || k.url.indexOf('swnav') !== -1);
+    return {
+      active: !!(reg && reg.active),
+      controlled: !!navigator.serviceWorker.controller,
+      deckViaWorker: !!topNav && topNav.workerStart > 0,
+      deckBooted: !!window.__aiuDeck,
+      frameLoaded: ok,
+      frameTitle: title,
+      viaWorker: workerStart > 0,
+      shells: names.filter((n) => n.indexOf('aiu-deck-shell-') === 0),
+      cachedDeckIsLive: cachedText.length > 1000 && cachedText === liveText,
+      cachedDeckIsV15: cachedText.includes("dataset.partyPlaylistVersion = 'v15'"),
+      seedCached
+    };
+  })()`);
+  await S('Network.setBypassServiceWorker', { bypass: true });
+  await navigate(BASE + 'index.html');
+  await sleep(600);
+  await installProbes();
+  check(G, 'v1b sw v15 active + controlling, deck and iframe navigations answered by the worker network-first, only the v15 shell cached and it matches the live deck',
+    swNav.active && swNav.controlled && swNav.deckViaWorker && swNav.deckBooted && swNav.frameLoaded && swNav.frameTitle === 'seed' && swNav.viaWorker &&
+    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v15' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
+
+  // (1c) v6.1.2: Unpublished Vault Shield toggle defaults ON, persists OFF/ON in aiu_suno_public_only_v1, deck is tagged v15.
+  const shield = await evaluate(`(async () => {
+    const b = document.getElementById('btnPublicOnlySuno');
+    const snap = () => ({ pressed: b.getAttribute('aria-pressed'), state: b.dataset.state, text: b.textContent.trim(), stored: localStorage.getItem('aiu_suno_public_only_v1'), api: window.__aiuDeck.publicOnlySuno(), color: getComputedStyle(b).color, bg: getComputedStyle(b).backgroundColor });
+    const initial = snap();
+    b.click();
+    const off = snap();
+    b.click();
+    const on = snap();
+    const r = b.getBoundingClientRect();
+    return {
+      initial, off, on,
+      visible: r.width > 40 && r.height >= 20,
+      title: b.title,
+      tagged: document.documentElement.dataset.partyPlaylistVersion,
+      schema: window.__aiuDeck.sunoBridgeSchema,
+      sendLabel: document.getElementById('btnSendSunoPlaylist').textContent.trim()
+    };
+  })()`);
+  const shieldRgb = (c) => (c.match(/\d+/g) || []).slice(0, 3).map(Number);
+  shield.contrastOn = Math.round(ratio(shieldRgb(shield.on.color), shieldRgb(shield.on.bg)) * 100) / 100;
+  shield.contrastOff = Math.round(ratio(shieldRgb(shield.off.color), shieldRgb(shield.off.bg)) * 100) / 100;
+  check(G, 'v1c Vault Shield #btnPublicOnlySuno default ON (no stored value), toggles + persists in aiu_suno_public_only_v1, >= 6.1:1 in both states, deck tagged v15',
+    shield.contrastOn >= 6.1 && shield.contrastOff >= 6.1 &&
+    shield.initial.pressed === 'true' && shield.initial.state === 'on' && shield.initial.text === 'Vault Shield: ON' && shield.initial.stored === null && shield.initial.api === true &&
+    shield.off.pressed === 'false' && shield.off.text === 'Vault Shield: OFF' && shield.off.stored === 'off' && shield.off.api === false &&
+    shield.on.pressed === 'true' && shield.on.text === 'Vault Shield: ON' && shield.on.stored === 'on' && shield.on.api === true &&
+    shield.visible && /Unpublished Vault Shield is ON/.test(shield.title) && shield.tagged === 'v15' && shield.schema === 15 &&
+    shield.sendLabel === 'Send to Suno Playlist', shield);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');

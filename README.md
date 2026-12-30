@@ -199,4 +199,30 @@ bash tests/run-browser-verify.sh          # VERIFY_TIMEOUT_S=240 on a slow machi
 
 `run-browser-verify.sh` runs three things: the deck/guest Chrome suite, `tests/verify-broadcast-v6.cjs` and `tests/verify-discord-catcher.cjs`. The last two need Playwright with its bundled Chromium; without it the script prints SKIPPED and exits non-zero instead of passing silently. They drive the pages against this repo's own `worker/src/index.js` over an in-memory KV, with Suno pages, Suno's playlist API, YouTube and Discord replaced by local fixtures. The broadcast check covers ingest, title cards, playlist import, auto-lyrics and manual override on the stage at 1280×720 and 412×915, Discord capture into the Bot Inbox, the rejected-key path, YouTube and Suno intake, publish-before-ack, quiet inbox polling, the single cacheable playlist request, YouTube pause/end/stop, Reset and page errors. The catcher check loads the real extension and covers arming, new-messages-only capture, channel change, held links and the host-key fallback.
 
-Last run of this branch: 68 Node tests, 14 visualizer checks, 190 Chrome checks, 14 broadcast groups and 9 catcher groups pass. No live Worker, Suno, YouTube or Discord traffic was used, so three things are unconfirmed until a real rehearsal: that Suno's song pages and playlist API still have the shape the Worker reads (lyrics or playlist tracks come back empty if not), that Cloudflare's edge cache is active for `GET /queue` after deploy (look for `Cf-Cache-Status: HIT`), and that Discord's page still uses the message markup the extension reads. Headless checks also do not certify GPU performance, audio routing or live provider playback.
+Last run of the v6.0 branch: 68 Node tests, 14 visualizer checks, 190 Chrome checks, 14 broadcast groups and 9 catcher groups pass. No live Worker, Suno, YouTube or Discord traffic was used, so three things are unconfirmed until a real rehearsal: that Suno's song pages and playlist API still have the shape the Worker reads (lyrics or playlist tracks come back empty if not), that Cloudflare's edge cache is active for `GET /queue` after deploy (look for `Cf-Cache-Status: HIT`), and that Discord's page still uses the message markup the extension reads. Headless checks also do not certify GPU performance, audio routing or live provider playback.
+
+## Hotfix v6.1.2: Suno playlist sync guards
+
+What went wrong: a Host Deck tab still running an old cached build sent about 200 old Played rows (unpublished works in progress included) to the Suno Bridge, and a double-click made two playlists with 400 tracks. The bridge extension lives in [`tools/suno-playlist-bridge`](tools/suno-playlist-bridge/README.md); the fixes span the deck, the bridge and the service worker.
+
+1. **Unpublished Vault Shield** (default ON). New toggle `#btnPublicOnlySuno` (**Vault Shield: ON/OFF**, stored in `aiu_suno_public_only_v1`). Before anything is created or added, the bridge looks every clip up with `GET /api/clip/<uuid>`, which works for the host's own clips and for guests' clips (the owner-only `/api/feed/` listing is not used), 4 at a time, keeping the exact input order. Trashed clips are always dropped. With the shield ON, anything not confirmed public is dropped and reported; rows the shield refused are tagged **BLOCKED** in the Party Playlist.
+2. **Pre-v15 dumps blocked, page loads network-first.** The deck tags every sync call with `schemaVersion: 15` and sets `dataset.partyPlaylistVersion = 'v15'` on `<html>`. The bridge refuses any call without both and shows a "close and reopen the deck" toast. The service worker is `aiu-deck-shell-v15`: it removes only older `aiu-deck-shell-*` caches, and a page navigation (`request.mode === 'navigate'`) goes to the network first and is revalidated past the browser's HTTP cache, with the cached shell as the offline fallback.
+3. **One queue, sleep-safe state, deleted-playlist recovery.** All create and add work runs through one queue in the bridge's `background.js`. `playlistId`, `autoCreated`, `syncedByPlaylist` and `requestId` nonces are kept in `chrome.storage.local` and `chrome.storage.session`, so a worker that Chrome stops after 30 idle seconds resumes the same playlist. Existing clips are read over `?page=1..15`. If the auto-created playlist is gone (404) or in the trash, it is forgotten and recreated; **New / Clear Playlist** forgets it too. Clips go up 30 per call, in order, and `#btnSendSunoPlaylist` is locked and reads `Syncing X/Y...` meanwhile.
+4. **Copy buttons write in the click.** Every Copy button now issues its clipboard write synchronously inside the click handler; the old promise-based helper with a late `execCommand` fallback is gone.
+
+After updating: reload the bridge on `chrome://extensions` (it is loaded from `Desktop\AIU-Suno-Bridge`), then reload the Host Deck tab. A deck paired with a bridge older than v6.1.2 shows **Bridge: Update Needed** and sends nothing.
+
+### Verification on Windows
+
+```powershell
+node --test
+node tools/verify-visualizer.mjs
+node tests/static-server.mjs 8765          # in a second terminal, leave running
+node tests/verify-browser.mjs --port 8765  # needs CHROME=<path to chrome.exe>
+node tests/verify-broadcast-v6.cjs         # needs Playwright (NODE_PATH) and PORT=8765
+node tests/verify-suno-bridge.cjs          # same
+```
+
+Last run (v6.1.2): 89 Node tests, 18 shell checks, 204 Chrome checks at 1280×720 and 412×915 (0 console or page errors, lowest text contrast 6.4:1), 18 broadcast groups and 11 Suno Bridge groups pass. The bridge checks cover: unpublished blocked and guest-public allowed in order, the pre-v15 block, 404 recovery, a stopped MV3 worker resuming the same playlist, and a double-click ending in one playlist with each clip once.
+
+Not confirmed by these runs: they use a local stand-in for Suno's API. Playlist create and `v2/tracks/add` were seen working on the live site before this hotfix; the clip lookup (`GET /api/clip/<uuid>` returning `is_public` and `is_trashed`) and a playlist's `is_trashed` field have not been exercised against live suno.com. If Suno's answer has a different shape, the shield fails closed: nothing is added and the deck says how many clips were blocked or could not be verified.

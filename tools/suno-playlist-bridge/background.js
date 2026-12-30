@@ -1,14 +1,23 @@
-/* AIU Suno Playlist Bridge — MV3 background service worker.
+/* AIU Suno Playlist Bridge — MV3 background service worker (v6.1.2, deck contract v15).
    - Auto-injects content-deck.js into already-open AIU Host Deck tabs so #btnSendSunoPlaylist
      enables immediately without tab reloads.
-   - Executes playlist create, detail fetch (for server-side dedup), and clip addition inside
-     the user's open, logged-in suno.com tab using world: 'MAIN'.
+   - Runs every playlist create / read / clip lookup / add as a short call inside the user's open,
+     logged-in suno.com tab (world: 'MAIN'). ALL of them go through ONE queue in this file, so two
+     requests can never create two playlists or add the same clips twice.
+   - Persists only playlistId, autoCreated, syncedByPlaylist and requestId nonces (ids, names,
+     booleans) in chrome.storage.local + chrome.storage.session, so an MV3 worker that sleeps after
+     30s resumes the same playlist instead of creating a new one.
+   - Unpublished Vault Shield: every clip is looked up (GET /api/clip/<uuid>, owned AND guest clips)
+     before it is added. Trashed clips are always dropped; unpublished clips are dropped unless the
+     deck sends publicOnly:false.
    - Stores ZERO auth tokens, cookies, or credentials anywhere. */
 'use strict';
 
 importScripts('core.js');
 const Core = globalThis.AiuSunoBridgeCore;
 
+const BRIDGE_VERSION = '6.1.2';
+const STATE_KEY = 'aiuSunoBridgeState';
 const DECK_URLS = [
   'https://musicman12091.github.io/*',
   'http://127.0.0.1/*',
@@ -19,7 +28,14 @@ const SUNO_URLS = [
   'https://*.suno.com/*'
 ];
 
-let syncChain = Promise.resolve();
+// The one queue. Sync and clear jobs run strictly one after another.
+let opQueue = Promise.resolve();
+
+function enqueue(job) {
+  const next = opQueue.then(job, job);
+  opQueue = next.catch(() => {});
+  return next;
+}
 
 async function injectDeckTab(tabId) {
   if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return false;
@@ -129,18 +145,36 @@ async function sunoMainWorldProbe() {
   return { signedIn: false, authSource: 'none' };
 }
 
-// Self-contained playlist sync executed in world: 'MAIN' of the suno.com tab.
+// One self-contained Suno API operation executed in world: 'MAIN' of the suno.com tab.
 // Verified against live 2026 suno.com bundles:
 //   Hosts: https://studio-api.prod.suno.com (primary) + https://suno.com/a (same-origin fallback)
 //   Headers: Authorization: Bearer <token>, Browser-Token, Device-Id, Content-Type: application/json
-//   Endpoints:
-//     - POST /api/playlist/create/               body: { name }
-//     - GET  /api/playlist/<id>/?page=<n>        -> { id, name, num_total_results, playlist_clips: [{ clip: { id } }] }
-//     - POST /api/playlist/v2/<id>/tracks/add    body: { clip_ids }
-//     - POST /api/playlist/update_clips/         body: { playlist_id, update_type: "add", metadata: { clip_ids } } (V1 fallback)
-// Zero tokens are stored or returned.
-async function sunoMainWorldSync(req) {
+//   op.kind:
+//     playlist  GET  /api/playlist/<id>/?page=1..15   -> { name, is_trashed, num_total_results, playlist_clips: [{ clip: { id } }] }
+//     create    POST /api/playlist/create/            body: { name }
+//     clips     GET  /api/clip/<uuid>                 -> { id, is_public, is_trashed } for owned AND guest clips
+//               (never the owner-only /api/feed/ listing), 4 at a time, answers in exact input index order
+//     add       POST /api/playlist/v2/<id>/tracks/add body: { clip_ids } (max 30 per call)
+//               POST /api/playlist/update_clips/      body: { playlist_id, update_type: "add", metadata: { clip_ids } } (V1 fallback)
+// The orchestration (what to create, what to add, what to persist) lives in the sync runner below.
+// Zero tokens are stored or returned: only ids, names, HTTP statuses and booleans leave this function.
+async function sunoMainWorldOp(op) {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const CALL_TIMEOUT_MS = 20000;
+
+  // In-page mutex: bridge operations never overlap inside this tab, even if the MV3 worker restarted
+  // while an earlier call was still running here.
+  const prevOp = window.__aiuSunoBridgeOpChain;
+  let releaseOp = function () {};
+  window.__aiuSunoBridgeOpChain = new Promise(function (resolve) { releaseOp = resolve; });
+  if (prevOp && typeof prevOp.then === 'function') {
+    let waitTimer = null;
+    await Promise.race([
+      Promise.resolve(prevOp).catch(function () {}),
+      new Promise(function (resolve) { waitTimer = setTimeout(resolve, 30000); })
+    ]);
+    clearTimeout(waitTimer);
+  }
 
   function parseJwtClaims(jwt) {
     if (typeof jwt !== 'string') return null;
@@ -237,188 +271,275 @@ async function sunoMainWorldSync(req) {
     return JSON.stringify({ token: btoa(JSON.stringify({ timestamp: Date.now() })) });
   }
 
+  function cleanId(raw) {
+    return typeof raw === 'string' && UUID_RE.test(raw.trim()) ? raw.trim().toLowerCase() : '';
+  }
+
+  function cleanIdList(list) {
+    const out = [];
+    const seen = new Set();
+    (Array.isArray(list) ? list : []).forEach(function (raw) {
+      const id = cleanId(raw);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push(id);
+    });
+    return out;
+  }
+
+  function detailOf(res) {
+    const d = res && res.data;
+    const msg = d && (d.detail || d.error);
+    return typeof msg === 'string' && msg ? msg.slice(0, 160) : 'HTTP ' + (res ? res.status : 0);
+  }
+
   let token = null;
   try {
-    token = await resolveBearerToken();
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: 'auth_error',
-      error: 'Could not read Suno session token: ' + String((err && err.message) || err)
-    };
-  }
-
-  if (!token) {
-    return {
-      ok: false,
-      errorCode: 'not_signed_in',
-      error: 'Your suno.com tab is not signed in. Log into suno.com and try again.'
-    };
-  }
-
-  const deviceId = resolveDeviceId();
-  const bases = typeof window.__AIU_SUNO_API_BASE__ === 'string' && window.__AIU_SUNO_API_BASE__
-    ? [window.__AIU_SUNO_API_BASE__.replace(/\/+$/, '')]
-    : ['https://studio-api.prod.suno.com', location.origin + '/a'];
-
-  async function apiCall(path, method, bodyObj) {
-    let lastErr = null;
-    for (let i = 0; i < bases.length; i++) {
-      const base = bases[i];
-      const headers = {
-        'Accept': 'application/json',
-        'Authorization': 'Bearer ' + token,
-        'Browser-Token': makeBrowserToken(),
-        'Device-Id': deviceId
+    try {
+      token = await resolveBearerToken();
+    } catch (err) {
+      return {
+        ok: false,
+        errorCode: 'auth_error',
+        error: 'Could not read Suno session token: ' + String((err && err.message) || err)
       };
-      const init = {
-        method: method || 'GET',
-        headers: headers,
-        credentials: 'include'
-      };
-      if (bodyObj !== undefined) {
-        headers['Content-Type'] = 'application/json';
-        init.body = JSON.stringify(bodyObj);
-      }
-      try {
-        const resp = await fetch(base + path, init);
-        const text = await resp.text();
-        let data = null;
-        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
-        if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && i + 1 < bases.length) {
-          lastErr = new Error('HTTP ' + resp.status);
-          continue;
-        }
-        return { ok: resp.ok, status: resp.status, data: data, rawText: text.slice(0, 240), base: base };
-      } catch (err) {
-        lastErr = err;
-      }
     }
-    throw lastErr || new Error('Network request to Suno API failed');
-  }
 
-  try {
-    let playlistId = req && typeof req.playlistId === 'string' && UUID_RE.test(req.playlistId)
-      ? req.playlistId.toLowerCase()
-      : '';
-    let playlistName = req && req.showTitle ? String(req.showTitle) : 'AI: UNDERGROUND — Live Set';
-    let created = false;
-    const existingIds = new Set();
+    if (!token) {
+      return {
+        ok: false,
+        errorCode: 'not_signed_in',
+        error: 'Your suno.com tab is not signed in. Log into suno.com and try again.'
+      };
+    }
 
-    if (playlistId) {
-      // Load existing playlist clips across pages so we never double-add songs already on the playlist.
-      for (let page = 1; page <= 10; page++) {
+    const deviceId = resolveDeviceId();
+    const bases = typeof window.__AIU_SUNO_API_BASE__ === 'string' && window.__AIU_SUNO_API_BASE__
+      ? [window.__AIU_SUNO_API_BASE__.replace(/\/+$/, '')]
+      : ['https://studio-api.prod.suno.com', location.origin + '/a'];
+
+    const apiCall = async function (path, method, bodyObj) {
+      let lastErr = null;
+      for (let i = 0; i < bases.length; i++) {
+        const base = bases[i];
+        const headers = {
+          'Accept': 'application/json',
+          'Authorization': 'Bearer ' + token,
+          'Browser-Token': makeBrowserToken(),
+          'Device-Id': deviceId
+        };
+        const init = {
+          method: method || 'GET',
+          headers: headers,
+          credentials: 'include'
+        };
+        if (bodyObj !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          init.body = JSON.stringify(bodyObj);
+        }
+        const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ctl ? setTimeout(function () { ctl.abort(); }, CALL_TIMEOUT_MS) : null;
+        if (ctl) init.signal = ctl.signal;
+        try {
+          const resp = await fetch(base + path, init);
+          const text = await resp.text();
+          let data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+          if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && i + 1 < bases.length) {
+            lastErr = new Error('HTTP ' + resp.status);
+            continue;
+          }
+          return { ok: resp.ok, status: resp.status, data: data };
+        } catch (err) {
+          lastErr = err;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+      throw lastErr || new Error('Network request to Suno API failed');
+    };
+
+    const kind = op && typeof op.kind === 'string' ? op.kind : '';
+
+    if (kind === 'playlist') {
+      const playlistId = cleanId(op.playlistId);
+      if (!playlistId) return { ok: false, errorCode: 'bad_request', error: 'Invalid Suno playlist id' };
+      const maxPages = Math.max(1, Math.min(15, Math.floor(Number(op.maxPages) || 15)));
+      const clipIds = [];
+      const seen = new Set();
+      let name = '';
+      let total = 0;
+      let pages = 0;
+      // Load existing playlist clips across pages (deduped) so we never double-add songs already on the playlist.
+      for (let page = 1; page <= maxPages; page++) {
         const detail = await apiCall('/api/playlist/' + playlistId + '/?page=' + page, 'GET');
         if (detail.status === 401 || detail.status === 403) {
           return {
             ok: false,
             errorCode: 'unauthorized',
+            status: detail.status,
             error: 'Suno rejected authorization (' + detail.status + '). Refresh your suno.com tab and sign in.'
           };
         }
         if (detail.status === 404) {
-          return {
-            ok: false,
-            errorCode: 'playlist_not_found',
-            error: 'Target Suno playlist ' + playlistId.slice(0, 8) + '… was not found on suno.com.'
-          };
+          if (page === 1) return { ok: true, status: 404, gone: true, isTrashed: false, name: '', clipIds: [], total: 0, pages: 0 };
+          break; // past the last page
         }
-        if (!detail.ok || !detail.data) {
+        if (!detail.ok || !detail.data || typeof detail.data !== 'object') {
           return {
             ok: false,
             errorCode: 'load_failed',
+            status: detail.status,
             error: 'Could not read target Suno playlist (HTTP ' + detail.status + ').'
           };
         }
-        if (page === 1 && typeof detail.data.name === 'string' && detail.data.name.trim()) {
-          playlistName = detail.data.name.trim();
+        if (page === 1) {
+          if (typeof detail.data.name === 'string' && detail.data.name.trim()) name = detail.data.name.trim().slice(0, 120);
+          if (detail.data.is_trashed === true) {
+            return { ok: true, status: 200, gone: true, isTrashed: true, name: name, clipIds: [], total: 0, pages: 1 };
+          }
         }
+        total = Number(detail.data.num_total_results) || total;
         const rows = Array.isArray(detail.data.playlist_clips) ? detail.data.playlist_clips : [];
+        let fresh = 0;
         for (const row of rows) {
-          const cid = row && row.clip && typeof row.clip.id === 'string' ? row.clip.id : (row && typeof row.clip_id === 'string' ? row.clip_id : '');
-          if (UUID_RE.test(cid)) existingIds.add(cid.toLowerCase());
+          const cid = cleanId(row && row.clip && typeof row.clip.id === 'string' ? row.clip.id : (row && typeof row.clip_id === 'string' ? row.clip_id : ''));
+          if (!cid || seen.has(cid)) continue;
+          seen.add(cid);
+          clipIds.push(cid);
+          fresh += 1;
         }
-        const total = Number(detail.data.num_total_results) || 0;
-        if (!rows.length || existingIds.size >= total || rows.length < 20) break;
+        pages = page;
+        if (!rows.length || fresh === 0) break;
+        if (total > 0 && seen.size >= total) break;
       }
-    } else {
-      const createRes = await apiCall('/api/playlist/create/', 'POST', { name: playlistName });
+      return { ok: true, status: 200, gone: false, isTrashed: false, name: name, clipIds: clipIds, total: total, pages: pages };
+    }
+
+    if (kind === 'create') {
+      const name = typeof op.name === 'string' && op.name.trim() ? op.name.trim().slice(0, 120) : 'AI: UNDERGROUND — Live Set';
+      const createRes = await apiCall('/api/playlist/create/', 'POST', { name: name });
       if (createRes.status === 401 || createRes.status === 403) {
         return {
           ok: false,
           errorCode: 'unauthorized',
+          status: createRes.status,
           error: 'Suno rejected playlist creation (' + createRes.status + '). Sign into suno.com and try again.'
         };
       }
-      const newId = createRes.data && typeof createRes.data.id === 'string' ? createRes.data.id.trim() : '';
-      if (!createRes.ok || !UUID_RE.test(newId)) {
-        const detailMsg = (createRes.data && (createRes.data.detail || createRes.data.error)) || ('HTTP ' + createRes.status);
+      const newId = cleanId(createRes.data && typeof createRes.data.id === 'string' ? createRes.data.id : '');
+      if (!createRes.ok || !newId) {
         return {
           ok: false,
           errorCode: 'create_failed',
-          error: 'Failed to create Suno playlist: ' + String(detailMsg)
+          status: createRes.status,
+          error: 'Failed to create Suno playlist: ' + detailOf(createRes)
         };
       }
-      playlistId = newId.toLowerCase();
-      if (typeof createRes.data.name === 'string' && createRes.data.name.trim()) {
-        playlistName = createRes.data.name.trim();
+      const madeName = typeof createRes.data.name === 'string' && createRes.data.name.trim() ? createRes.data.name.trim().slice(0, 120) : name;
+      return { ok: true, status: createRes.status, id: newId, name: madeName };
+    }
+
+    if (kind === 'clips') {
+      const ids = cleanIdList(op.clipIds);
+      const lookups = new Array(ids.length);
+      const width = Math.max(1, Math.min(4, Math.floor(Number(op.concurrency) || 4)));
+      let cursor = 0;
+      let unauthorized = false;
+
+      // The answer may be the clip itself, { clip: {...} } or a one-item list. Only an object that
+      // names this exact clip and carries boolean flags counts as found.
+      const pickClip = function (data, id) {
+        if (!data || typeof data !== 'object') return null;
+        if (Array.isArray(data)) {
+          for (const item of data) {
+            const hit = pickClip(item, id);
+            if (hit) return hit;
+          }
+          return null;
+        }
+        if (data.clip && typeof data.clip === 'object') return pickClip(data.clip, id);
+        if (typeof data.id !== 'string' || data.id.toLowerCase() !== id) return null;
+        if (typeof data.is_public !== 'boolean' && typeof data.is_trashed !== 'boolean') return null;
+        return data;
+      };
+
+      const worker = async function () {
+        for (;;) {
+          const i = cursor;
+          cursor += 1;
+          if (i >= ids.length) return;
+          const id = ids[i];
+          try {
+            const res = await apiCall('/api/clip/' + id, 'GET');
+            if (res.status === 401) unauthorized = true;
+            const clip = res.ok ? pickClip(res.data, id) : null;
+            // Written by index, so the answers stay in the exact input order whatever finishes first.
+            lookups[i] = {
+              id: id,
+              status: res.status,
+              found: !!clip,
+              isPublic: !!clip && clip.is_public === true,
+              isTrashed: !!clip && clip.is_trashed === true
+            };
+          } catch (err) {
+            lookups[i] = { id: id, status: 0, found: false, isPublic: false, isTrashed: false };
+          }
+        }
+      };
+
+      const workers = [];
+      for (let w = 0; w < Math.min(width, ids.length); w++) workers.push(worker());
+      await Promise.all(workers);
+      if (unauthorized) {
+        return {
+          ok: false,
+          errorCode: 'unauthorized',
+          status: 401,
+          error: 'Suno rejected authorization (401). Refresh your suno.com tab and sign in.'
+        };
       }
-      created = true;
+      return { ok: true, lookups: lookups };
     }
 
-    const requestedIds = Array.isArray(req && req.clipIds)
-      ? req.clipIds.filter((id) => typeof id === 'string' && UUID_RE.test(id)).map((id) => id.toLowerCase())
-      : [];
-    const toAdd = [];
-    const skipped = [];
-    const seenBatch = new Set();
-    for (const id of requestedIds) {
-      if (seenBatch.has(id)) continue;
-      seenBatch.add(id);
-      if (existingIds.has(id)) skipped.push(id);
-      else toAdd.push(id);
-    }
-
-    let addEndpoint = 'none';
-    if (toAdd.length > 0) {
-      // Primary 2026 V2 add tracks endpoint; falls back to V1 /api/playlist/update_clips/ if 404/405.
-      let addRes = await apiCall('/api/playlist/v2/' + playlistId + '/tracks/add', 'POST', { clip_ids: toAdd });
-      addEndpoint = 'v2/tracks/add';
-      if (addRes.status === 404 || addRes.status === 405) {
+    if (kind === 'add') {
+      const playlistId = cleanId(op.playlistId);
+      const batch = cleanIdList(op.clipIds).slice(0, 30);
+      if (!playlistId || !batch.length) return { ok: false, errorCode: 'bad_request', error: 'Nothing to add' };
+      let endpoint = 'v2/tracks/add';
+      let addRes = null;
+      if (op.preferV1 !== true) {
+        // Primary 2026 V2 add tracks endpoint; falls back to V1 /api/playlist/update_clips/ if 404/405.
+        addRes = await apiCall('/api/playlist/v2/' + playlistId + '/tracks/add', 'POST', { clip_ids: batch });
+      }
+      if (!addRes || addRes.status === 404 || addRes.status === 405) {
         addRes = await apiCall('/api/playlist/update_clips/', 'POST', {
           playlist_id: playlistId,
           update_type: 'add',
-          metadata: { clip_ids: toAdd }
+          metadata: { clip_ids: batch }
         });
-        addEndpoint = 'v1/update_clips';
+        endpoint = 'v1/update_clips';
       }
       if (!addRes.ok) {
-        const detailMsg = (addRes.data && (addRes.data.detail || addRes.data.error)) || ('HTTP ' + addRes.status);
         return {
           ok: false,
-          errorCode: 'add_clips_failed',
-          created: created,
-          playlistId: playlistId,
-          playlistName: playlistName,
-          playlistUrl: 'https://suno.com/playlist/' + playlistId,
-          addedClipIds: [],
-          skippedClipIds: skipped,
-          error: 'Failed to add tracks to Suno playlist: ' + String(detailMsg)
+          errorCode: addRes.status === 401 || addRes.status === 403 ? 'unauthorized' : 'add_clips_failed',
+          status: addRes.status,
+          endpoint: endpoint,
+          error: 'Failed to add tracks to Suno playlist: ' + detailOf(addRes)
         };
       }
+      // V2 may answer { successes, failures }. Clips it names as failures are reported, not counted as added.
+      const failed = [];
+      const rawFailures = addRes.data && Array.isArray(addRes.data.failures) ? addRes.data.failures : [];
+      rawFailures.forEach(function (f) {
+        const fid = cleanId(typeof f === 'string' ? f : (f && (f.clip_id || f.id)) || '');
+        if (fid && batch.indexOf(fid) !== -1 && failed.indexOf(fid) === -1) failed.push(fid);
+      });
+      return { ok: true, status: addRes.status, endpoint: endpoint, failedClipIds: failed };
     }
 
-    return {
-      ok: true,
-      created: created,
-      playlistId: playlistId,
-      playlistName: playlistName,
-      playlistUrl: 'https://suno.com/playlist/' + playlistId,
-      addedClipIds: toAdd,
-      skippedClipIds: skipped,
-      totalClips: existingIds.size + toAdd.length,
-      addEndpoint: addEndpoint
-    };
+    return { ok: false, errorCode: 'bad_request', error: 'Unknown Suno bridge operation' };
   } catch (err) {
     return {
       ok: false,
@@ -427,7 +548,318 @@ async function sunoMainWorldSync(req) {
     };
   } finally {
     token = null;
+    releaseOp();
   }
+}
+
+// ---- Persisted state: playlistId, autoCreated, syncedByPlaylist, requestId nonces. Written to
+// chrome.storage.local (survives a browser restart) and chrome.storage.session (survives the MV3
+// worker sleeping). Core.sanitizeBridgeState is a strict whitelist, so no token can be written.
+
+async function readStateFrom(area) {
+  try {
+    const got = await area.get(STATE_KEY);
+    return got && got[STATE_KEY] && typeof got[STATE_KEY] === 'object' ? got[STATE_KEY] : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+async function loadBridgeState() {
+  const fromSession = await readStateFrom(chrome.storage.session);
+  const fromLocal = await readStateFrom(chrome.storage.local);
+  let raw = fromSession || fromLocal;
+  if (fromSession && fromLocal && (Number(fromLocal.updatedAt) || 0) > (Number(fromSession.updatedAt) || 0)) raw = fromLocal;
+  return Core.sanitizeBridgeState(raw, Date.now());
+}
+
+async function saveBridgeState(state) {
+  const clean = Core.sanitizeBridgeState(state, Date.now());
+  clean.updatedAt = Date.now();
+  const payload = {};
+  payload[STATE_KEY] = clean;
+  await Promise.all([
+    chrome.storage.local.set(payload).catch(() => {}),
+    chrome.storage.session.set(payload).catch(() => {})
+  ]);
+  return clean;
+}
+
+async function callSuno(tabId, op) {
+  let results;
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: sunoMainWorldOp,
+      args: [op]
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'inject_failed',
+      error: 'Could not run sync in suno.com tab: ' + String((err && err.message) || err)
+    };
+  }
+  const res = results && results[0] ? results[0].result : null;
+  if (!res || typeof res !== 'object') {
+    return { ok: false, errorCode: 'empty_result', error: 'Suno tab returned no response' };
+  }
+  return res;
+}
+
+function pushProgress(deckTabId, requestId, done, total, phase) {
+  if (typeof deckTabId !== 'number') return;
+  try {
+    chrome.tabs.sendMessage(deckTabId, {
+      type: 'AIU_BRIDGE_PUSH_PROGRESS',
+      progress: { requestId: requestId, done: done, total: total, phase: phase }
+    }).catch(() => {});
+  } catch (err) { /* deck tab went away */ }
+}
+
+function baseResult(req) {
+  return {
+    ok: false,
+    schemaVersion: Core.SCHEMA_VERSION,
+    requestId: req.requestId,
+    mode: req.mode,
+    publicOnly: req.publicOnly,
+    created: false,
+    recreated: false,
+    autoCreated: false,
+    previousPlaylistId: '',
+    playlistId: '',
+    playlistName: '',
+    playlistUrl: '',
+    addedClipIds: [],
+    skippedClipIds: [],
+    skippedUnpublished: [],
+    skippedTrashed: [],
+    skippedUnverified: [],
+    skippedUnavailable: [],
+    failedClipIds: [],
+    totalClips: 0,
+    batches: 0,
+    addEndpoint: 'none'
+  };
+}
+
+function failWith(out, src, fallbackCode, fallbackMsg) {
+  out.ok = false;
+  out.errorCode = (src && typeof src.errorCode === 'string' && src.errorCode) || fallbackCode;
+  out.error = (src && typeof src.error === 'string' && src.error) || fallbackMsg;
+  return out;
+}
+
+function setPlaylist(out, playlistId, playlistName, isAuto) {
+  out.playlistId = playlistId;
+  out.playlistName = playlistName;
+  out.playlistUrl = playlistId ? 'https://suno.com/playlist/' + playlistId : '';
+  out.autoCreated = !!(playlistId && isAuto);
+}
+
+// Runs one sync. Only ever called from the queue, so no two runs overlap.
+async function runSync(req, sunoTabId, deckTabId) {
+  const out = baseResult(req);
+  let state = await loadBridgeState();
+
+  // 1. Which playlist? An explicit target wins. A blank target reuses the playlist this bridge already
+  //    auto-created for the same dated title (so a double-click, or a deck that never heard the first
+  //    answer because the worker slept, lands in the SAME playlist instead of making a second one).
+  let targetId = req.playlistId || '';
+  let targetIsAuto = false;
+  if (targetId) {
+    targetIsAuto = req.autoCreated || (state.autoCreated && state.playlistId === targetId);
+  } else if (state.autoCreated && state.playlistId && state.autoTitle === req.showTitle) {
+    targetId = state.playlistId;
+    targetIsAuto = true;
+  }
+
+  let clipIds = req.clipIds;
+  let playlistName = req.showTitle;
+  let serverCount = 0;
+  const present = new Set();
+
+  if (targetId) {
+    const pl = await callSuno(sunoTabId, { kind: 'playlist', playlistId: targetId, maxPages: Core.MAX_PLAYLIST_PAGES });
+    if (!pl.ok) return failWith(out, pl, 'load_failed', 'Could not read target Suno playlist.');
+    if (pl.gone) {
+      if (!targetIsAuto) {
+        return failWith(out, null, pl.isTrashed ? 'playlist_trashed' : 'playlist_not_found',
+          'Target Suno playlist ' + targetId.slice(0, 8) + '… ' +
+          (pl.isTrashed ? 'is in the Suno trash.' : 'was not found on suno.com.') +
+          ' Paste another playlist link or clear the target to auto-create one.');
+      }
+      // 404 / trashed auto-created playlist: forget it and its ledger, then recreate from the whole Party Playlist.
+      out.recreated = true;
+      out.previousPlaylistId = targetId;
+      Core.forgetAutoPlaylist(state, targetId);
+      state = await saveBridgeState(state);
+      targetId = '';
+      clipIds = req.allClipIds;
+    } else {
+      if (pl.name) playlistName = pl.name;
+      const onServer = Array.isArray(pl.clipIds) ? pl.clipIds : [];
+      serverCount = Math.max(onServer.length, Number(pl.total) || 0);
+      onServer.forEach((id) => present.add(id));
+      (state.syncedByPlaylist[targetId] || []).forEach((id) => present.add(id));
+      setPlaylist(out, targetId, playlistName, targetIsAuto);
+    }
+  }
+
+  // 2. Candidates, in the exact order the deck sent them.
+  const candidates = [];
+  for (const id of clipIds) {
+    if (present.has(id)) out.skippedClipIds.push(id);
+    else candidates.push(id);
+  }
+  const total = clipIds.length;
+  let done = out.skippedClipIds.length;
+  pushProgress(deckTabId, req.requestId, done, total, 'checking');
+
+  // 3. Unpublished Vault Shield: look every candidate up before anything is created or added.
+  let keep = [];
+  if (candidates.length) {
+    const lookups = [];
+    for (const chunk of Core.chunkClipIds(candidates, Core.CLIP_LOOKUP_CHUNK)) {
+      const lk = await callSuno(sunoTabId, { kind: 'clips', clipIds: chunk, concurrency: Core.CLIP_LOOKUP_CONCURRENCY });
+      if (!lk.ok) return failWith(out, lk, 'lookup_failed', 'Could not verify Suno clips.');
+      const rows = Array.isArray(lk.lookups) ? lk.lookups : [];
+      for (let i = 0; i < chunk.length; i++) lookups.push(rows[i] || null);
+    }
+    const verdict = Core.applyVaultShield(candidates, lookups, req.publicOnly);
+    keep = verdict.keep;
+    out.skippedUnpublished = verdict.skippedUnpublished;
+    out.skippedTrashed = verdict.skippedTrashed;
+    out.skippedUnverified = verdict.skippedUnverified;
+    out.skippedUnavailable = verdict.skippedUnavailable;
+    done = total - keep.length;
+    pushProgress(deckTabId, req.requestId, done, total, 'adding');
+  }
+
+  // 4. Create the playlist only when there is something to put in it, and persist its id BEFORE the first add.
+  if (!targetId && keep.length) {
+    const cr = await callSuno(sunoTabId, { kind: 'create', name: req.showTitle });
+    if (!cr.ok) return failWith(out, cr, 'create_failed', 'Failed to create Suno playlist.');
+    targetId = cr.id;
+    playlistName = cr.name || req.showTitle;
+    targetIsAuto = true;
+    out.created = true;
+    state.playlistId = targetId;
+    state.playlistName = playlistName;
+    state.autoTitle = req.showTitle;
+    state.autoCreated = true;
+    state.syncedByPlaylist[targetId] = [];
+    state = await saveBridgeState(state);
+    setPlaylist(out, targetId, playlistName, true);
+  }
+
+  // 5. Add in batches of 30, in order, persisting the ledger after every batch.
+  if (targetId && out.skippedClipIds.length) {
+    Core.mergeSyncedClips(state, targetId, out.skippedClipIds);
+    state = await saveBridgeState(state);
+  }
+  let preferV1 = false;
+  for (const batch of Core.chunkClipIds(keep, Core.ADD_BATCH_SIZE)) {
+    const ar = await callSuno(sunoTabId, { kind: 'add', playlistId: targetId, clipIds: batch, preferV1: preferV1 });
+    if (!ar.ok) {
+      out.totalClips = serverCount + out.addedClipIds.length;
+      return failWith(out, ar, 'add_clips_failed', 'Failed to add tracks to Suno playlist.');
+    }
+    preferV1 = ar.endpoint === 'v1/update_clips';
+    out.addEndpoint = ar.endpoint || out.addEndpoint;
+    const failed = new Set(Core.normalizeClipIds(ar.failedClipIds));
+    const added = batch.filter((id) => !failed.has(id));
+    batch.forEach((id) => { if (failed.has(id)) out.failedClipIds.push(id); });
+    added.forEach((id) => out.addedClipIds.push(id));
+    out.batches += 1;
+    Core.mergeSyncedClips(state, targetId, added);
+    state = await saveBridgeState(state);
+    done += batch.length;
+    pushProgress(deckTabId, req.requestId, done, total, 'adding');
+  }
+
+  out.totalClips = serverCount + out.addedClipIds.length;
+  out.ok = true;
+  return out;
+}
+
+async function recordStats(result) {
+  const { stats = {} } = await chrome.storage.session.get('stats');
+  stats.syncs = (stats.syncs || 0) + 1;
+  stats.added = (stats.added || 0) + result.addedClipIds.length;
+  stats.blocked = (stats.blocked || 0) + result.skippedUnpublished.length + result.skippedTrashed.length;
+  if (result.created) stats.created = (stats.created || 0) + 1;
+  const patch = { stats };
+  if (result.playlistId) {
+    patch.lastSync = {
+      playlistId: result.playlistId,
+      playlistName: result.playlistName,
+      playlistUrl: result.playlistUrl,
+      addedCount: result.addedClipIds.length,
+      totalClips: result.totalClips || 0,
+      at: Date.now()
+    };
+  }
+  await chrome.storage.session.set(patch);
+}
+
+async function executeSync(rawPayload, deckTabId) {
+  const req = Core.sanitizeSyncRequest(rawPayload);
+  if (!req) return { ok: false, errorCode: 'bad_request', error: 'Invalid playlist sync payload' };
+  if (req.error) return { ok: false, errorCode: req.errorCode || 'invalid_playlist', error: req.error };
+  if (!req.clipIds.length && !req.playlistId) {
+    return { ok: false, errorCode: 'no_clips', error: 'No Suno tracks to sync yet' };
+  }
+
+  // requestId nonce: a request id that already finished is answered from the stored result. Zero API calls.
+  let state = await loadBridgeState();
+  const prior = state.nonces[req.requestId];
+  if (prior && prior.state === 'done' && prior.result) {
+    return Object.assign({}, prior.result, { requestId: req.requestId, replayed: true });
+  }
+
+  const sunoTab = await findSunoTab();
+  if (!sunoTab || !sunoTab.id) {
+    return {
+      ok: false,
+      errorCode: 'no_suno_tab',
+      error: 'No open suno.com tab found. Open https://suno.com and sign in, then try again.'
+    };
+  }
+
+  state.nonces[req.requestId] = { at: Date.now(), state: 'running' };
+  await saveBridgeState(state);
+
+  let result;
+  try {
+    result = await runSync(req, sunoTab.id, deckTabId);
+  } catch (err) {
+    result = failWith(baseResult(req), null, 'internal', 'Suno Bridge error: ' + String((err && err.message) || err));
+  }
+
+  state = await loadBridgeState();
+  state.nonces[req.requestId] = { at: Date.now(), state: 'done', result: Core.sanitizeResultForStore(result) };
+  await saveBridgeState(state);
+
+  if (result.ok) {
+    try { await recordStats(result); } catch (err) { /* stats are best effort */ }
+  }
+  return result;
+}
+
+// #btnClearPartyPlaylist / deck Reset / a blanked target: forget the auto-created playlist and every ledger.
+async function clearAutoPlaylist(rawPayload) {
+  if (!rawPayload || typeof rawPayload !== 'object' || rawPayload.schemaVersion !== Core.SCHEMA_VERSION) {
+    return { ok: false, errorCode: 'stale_deck', error: Core.STALE_DECK_ERROR };
+  }
+  const state = await loadBridgeState();
+  const previous = state.playlistId;
+  const next = Core.emptyBridgeState();
+  next.nonces = state.nonces;
+  await saveBridgeState(next);
+  return { ok: true, cleared: true, schemaVersion: Core.SCHEMA_VERSION, previousPlaylistId: previous };
 }
 
 async function probeBridgeStatus() {
@@ -455,6 +887,8 @@ async function probeBridgeStatus() {
   return {
     ok: true,
     ready: true,
+    bridgeVersion: BRIDGE_VERSION,
+    schemaVersion: Core.SCHEMA_VERSION,
     deckTabCount: deckTabs.length,
     sunoTabOpen: !!sunoTab,
     sunoTabUrl: sunoTab ? (sunoTab.url || '') : '',
@@ -476,73 +910,17 @@ async function notifyDeckStatus() {
   return status;
 }
 
-async function executeSync(rawPayload) {
-  const req = Core.sanitizeSyncRequest(rawPayload);
-  if (!req) return { ok: false, errorCode: 'bad_request', error: 'Invalid playlist sync payload' };
-  if (req.error) return { ok: false, errorCode: 'invalid_playlist', error: req.error };
-  if (!req.clipIds.length && !req.playlistId) {
-    return { ok: false, errorCode: 'no_clips', error: 'No Suno tracks to sync yet' };
-  }
-
-  const sunoTab = await findSunoTab();
-  if (!sunoTab || !sunoTab.id) {
-    return {
-      ok: false,
-      errorCode: 'no_suno_tab',
-      error: 'No open suno.com tab found. Open https://suno.com and sign in, then try again.'
-    };
-  }
-
-  let execRes;
-  try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: sunoTab.id },
-      world: 'MAIN',
-      func: sunoMainWorldSync,
-      args: [req]
-    });
-    execRes = results && results[0] ? results[0].result : null;
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: 'inject_failed',
-      error: 'Could not run sync in suno.com tab: ' + String((err && err.message) || err)
-    };
-  }
-
-  if (!execRes || typeof execRes !== 'object') {
-    return { ok: false, errorCode: 'empty_result', error: 'Suno tab returned no response' };
-  }
-
-  if (execRes.ok) {
-    const { stats = {} } = await chrome.storage.session.get('stats');
-    stats.syncs = (stats.syncs || 0) + 1;
-    stats.added = (stats.added || 0) + ((execRes.addedClipIds && execRes.addedClipIds.length) || 0);
-    if (execRes.created) stats.created = (stats.created || 0) + 1;
-    const lastSync = {
-      playlistId: execRes.playlistId,
-      playlistName: execRes.playlistName,
-      playlistUrl: execRes.playlistUrl,
-      addedCount: (execRes.addedClipIds && execRes.addedClipIds.length) || 0,
-      totalClips: execRes.totalClips || 0,
-      at: Date.now()
-    };
-    await chrome.storage.session.set({ stats, lastSync });
-  }
-
-  return execRes;
-}
-
-function enqueueSync(rawPayload) {
-  const next = syncChain.then(() => executeSync(rawPayload), () => executeSync(rawPayload));
-  syncChain = next.catch(() => {});
-  return next;
-}
-
-chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (!msg || typeof msg.type !== 'string') return;
   if (msg.type === 'AIU_SYNC_SUNO_PLAYLIST') {
-    enqueueSync(msg.payload).then(respond, (err) => {
+    const deckTabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
+    enqueue(() => executeSync(msg.payload, deckTabId)).then(respond, (err) => {
+      respond({ ok: false, errorCode: 'internal', error: String((err && err.message) || err) });
+    });
+    return true;
+  }
+  if (msg.type === 'AIU_CLEAR_SUNO_PLAYLIST') {
+    enqueue(() => clearAutoPlaylist(msg.payload)).then(respond, (err) => {
       respond({ ok: false, errorCode: 'internal', error: String((err && err.message) || err) });
     });
     return true;

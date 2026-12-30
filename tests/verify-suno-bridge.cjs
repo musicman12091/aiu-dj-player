@@ -1,13 +1,20 @@
-/* Real-Chromium end-to-end verification of tools/suno-playlist-bridge + index.html Live Suno Playlist Sync (v6.1.1):
-   1. Repo & Desktop parity guard: 0 diffs vs 4ae3da1 in tools/discord-link-catcher/ and worker/; Desktop\AIU-Suno-Bridge SHA-256 parity.
-   2. Pre-existing Host Deck tab auto-injection without tab reload (#btnSendSunoPlaylist enabled, Bridge: Suno Ready).
-   3. Mock logged-in suno.com tab (window.Clerk.session.getToken() + ajs_anonymous_id) + mock https://studio-api.prod.suno.com endpoints:
-      verifies Authorization: Bearer, Browser-Token, Device-Id, and 0 stored tokens in chrome.storage or deck localStorage.
-   4. Blank target auto-creates dated AIU playlist on Played transition, fills #inputTargetSunoPlaylist, enables Copy/Open Suno Playlist Link,
-      skips yt-* / placeholder tracks cleanly, and auto-syncs newly added tracks on #btnCaptureStableQueue with 0 double-adds.
-   5. Pasting existing target suno.com/playlist/<uuid> checks GET /api/playlist/<uuid>/?page=1, skips already-present clips, and exercises
-      V1 POST /api/playlist/update_clips/ fallback alongside V2 POST /api/playlist/v2/<uuid>/tracks/add.
-   6. Extension popup UI reflects live signed-in Suno tab, connected Host Deck count, and session sync stats. */
+/* Real-Chromium end-to-end verification of tools/suno-playlist-bridge + index.html Live Suno Playlist Sync (v6.1.2, deck contract v15):
+    0. Repo & Desktop parity guard: 0 diffs vs 4ae3da1 in tools/discord-link-catcher/ and worker/; Desktop\AIU-Suno-Bridge SHA-256 parity (7 files).
+    1. Pre-existing Host Deck tab auto-injection without tab reload (#btnSendSunoPlaylist enabled, Bridge: Suno Ready, v15 handshake).
+    2. Mock logged-in suno.com tab (window.Clerk.session.getToken() + ajs_anonymous_id) + mock https://studio-api.prod.suno.com endpoints:
+       verifies Authorization: Bearer, Browser-Token, Device-Id, and 0 stored tokens in chrome.storage or deck localStorage.
+       Blank target: clip lookup first, then auto-create of the dated AIU playlist on the Played transition.
+    3. Unpublished Vault Shield (default ON): owned unpublished WIP, guest unpublished (404) and trashed clips are blocked; a guest PUBLIC
+       clip is allowed; order follows the input even when lookups finish out of order; Vault Shield OFF lets the owned WIP through.
+    4. Pasted existing target: GET /api/playlist/<uuid>/?page=1..2 dedup + V1 POST /api/playlist/update_clips/ fallback.
+    5. Pre-v15 block: an untagged ~200-row dump (and a tagged call from a page without dataset.partyPlaylistVersion) reaches Suno 0 times
+       and shows the reopen toast.
+    6. Double-click: two simultaneous blank-target requests -> 1 playlist, N unique clips, batches of 30; a real dblclick on
+       #btnSendSunoPlaylist -> 1 request, button locked with 'Syncing X/Y...'.
+    7. 404 recovery: the auto-created playlist deleted on suno.com is cleared and recreated from the whole Party Playlist.
+    8. MV3 sleep: the extension service worker is stopped; the restarted worker reuses the persisted playlist (0 new creates) and still
+       answers a finished requestId from its nonce cache.
+    9. Extension popup stats and the signed-out message. */
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -21,14 +28,22 @@ const DESKTOP_EXT = 'C:\\Users\\DerekSE\\Desktop\\AIU-Suno-Bridge';
 const PORT = Number(process.env.PORT) || 8766;
 const BASE = 'http://127.0.0.1:' + PORT + '/aiu-dj-player/';
 
-const A = '11111111-1111-4111-8111-111111111111';
-const B = '22222222-2222-4222-8222-222222222222';
-const C = '33333333-3333-4333-8333-333333333333';
-const CREATED_PL = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const A = '11111111-1111-4111-8111-111111111111'; // owned, public
+const B = '22222222-2222-4222-8222-222222222222'; // GUEST, public  -> allowed
+const C = '33333333-3333-4333-8333-333333333333'; // owned, public
+const W = '44444444-4444-4444-8444-444444444444'; // owned, UNPUBLISHED work in progress
+const G = '55555555-5555-4555-8555-555555555555'; // guest, unpublished -> invisible (404)
+const T = '66666666-6666-4666-8666-666666666666'; // owned, trashed
+const X = '77777777-7777-4777-8777-777777777777'; // owned, public, added after the worker sleeps
 const EXISTING_PL_V1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const playlistIdAt = (n) => 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(n).padStart(12, '0');
+const fillerClip = (n) => 'f1111111-1111-4111-8111-' + String(n).padStart(12, '0');
+const raceClip = (n) => 'e2222222-2222-4222-8222-' + String(n).padStart(12, '0');
+const dumpClip = (n) => 'd3333333-3333-4333-8333-' + String(n).padStart(12, '0');
 const YT = 'dQw4w9WgXcQ';
-const CLERK_JWT = 'mock-clerk-bearer-jwt-v611';
+const CLERK_JWT = 'mock-clerk-bearer-jwt-v612';
 const DEVICE_ID = 'dev-aiu-bridge-2026';
+const PAGE_SIZE = 20;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -46,21 +61,44 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
   const status = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
   assert.equal(diff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 4ae3da1');
   assert.equal(status, '', 'tools/discord-link-catcher/ and worker/ must have 0 dirty/untracked files');
+  const extFiles = readdirSync(EXT).sort();
+  assert.deepEqual(extFiles, ['README.md', 'background.js', 'content-deck.js', 'core.js', 'manifest.json', 'popup.html', 'popup.js'], 'the bridge is exactly 7 files');
+  assert.equal(JSON.parse(readFileSync(join(EXT, 'manifest.json'), 'utf8')).version, '6.1.2');
   if (existsSync(DESKTOP_EXT)) {
-    const extFiles = readdirSync(EXT).sort();
     assert.deepEqual(readdirSync(DESKTOP_EXT).sort(), extFiles, 'Desktop\\AIU-Suno-Bridge file list matches tools/suno-playlist-bridge');
     for (const f of extFiles) {
       assert.equal(sha256(join(DESKTOP_EXT, f)), sha256(join(EXT, f)), 'SHA-256 match for ' + f);
     }
   }
-  ok('0 diffs in tools/discord-link-catcher/ and worker/ + Desktop\\AIU-Suno-Bridge SHA-256 parity');
+  ok('0 diffs in tools/discord-link-catcher/ and worker/ + Desktop\\AIU-Suno-Bridge SHA-256 parity (7 files)');
 
-  // Mock studio-api.prod.suno.com state
+  // ---- Mock studio-api.prod.suno.com state
   const apiCalls = [];
+  const clipsDb = new Map(); // id -> { is_public, is_trashed, owner }
+  const clipDelay = new Map(); // id -> ms the lookup is held (to finish out of order)
+  const setClip = (id, flags) => clipsDb.set(id, Object.assign({ is_public: true, is_trashed: false, owner: 'me' }, flags || {}));
+  setClip(A);
+  setClip(B, { owner: 'guest' });
+  setClip(C);
+  setClip(W, { is_public: false });
+  setClip(G, { owner: 'guest', is_public: false });
+  setClip(T, { is_trashed: true });
+  setClip(X);
+  const fillers = Array.from({ length: 24 }, (_, i) => fillerClip(i + 1));
+  fillers.forEach((id) => setClip(id));
+  const racers = Array.from({ length: 35 }, (_, i) => raceClip(i + 1));
+  racers.forEach((id) => setClip(id));
+  // The pasted playlist has 25 clips = 2 pages of 20; A sits on page 2, so dedup has to read past page 1.
   const playlists = new Map([
-    [EXISTING_PL_V1, { id: EXISTING_PL_V1, name: 'Existing V1 Fallback Set', clips: [A], forceV1: true }]
+    [EXISTING_PL_V1, { id: EXISTING_PL_V1, name: 'Existing V1 Fallback Set', clips: fillers.concat([A]), forceV1: true, trashed: false }]
   ]);
+  let createCount = 0;
+  let createDelayMs = 0;
   let sunoSignedIn = true;
+  const calls = (re, method) => apiCalls.filter((c) => re.test(c.path) && (!method || c.method === method));
+  const addedTotal = () => calls(/tracks\/add$|update_clips\/$/, 'POST')
+    .filter((c) => c.status === 200)
+    .reduce((n, c) => n + ((c.body.clip_ids || (c.body.metadata && c.body.metadata.clip_ids) || []).length), 0);
 
   const sunoAppHtml = () => '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Suno Mock</title></head><body>' +
     '<p id="sunoUser">Mock Suno Tab</p><script>' +
@@ -120,46 +158,57 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
         const hdrs = await req.allHeaders();
         let body = null;
         try { body = req.postData() ? JSON.parse(req.postData()) : null; } catch { body = null; }
-        apiCalls.push({
+        const call = {
           method: req.method(),
           path: u.pathname + u.search,
           auth: hdrs['authorization'] || '',
           browserToken: hdrs['browser-token'] || '',
           deviceId: hdrs['device-id'] || '',
-          body
-        });
+          body,
+          status: 0
+        };
+        apiCalls.push(call);
+        const reply = (httpStatus, payload) => {
+          call.status = httpStatus;
+          return route.fulfill({ status: httpStatus, headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders), body: JSON.stringify(payload) });
+        };
 
-        if (hdrs['authorization'] !== 'Bearer ' + CLERK_JWT) {
-          return route.fulfill({ status: 401, headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders), body: JSON.stringify({ detail: 'Unauthorized.' }) });
+        if (hdrs['authorization'] !== 'Bearer ' + CLERK_JWT) return reply(401, { detail: 'Unauthorized.' });
+        // The owner-only library listing must never be used: it cannot see guest clips.
+        if (u.pathname.startsWith('/api/feed')) return reply(500, { detail: 'owner-only feed must not be called' });
+
+        // GET /api/clip/<id>: works for owned and guest clips. Someone else's unpublished clip is a 404.
+        const mClip = /^\/api\/clip\/([0-9a-f-]{36})$/i.exec(u.pathname);
+        if (req.method() === 'GET' && mClip) {
+          const id = mClip[1].toLowerCase();
+          if (clipDelay.get(id)) await sleep(clipDelay.get(id));
+          const c = clipsDb.get(id);
+          if (!c || (c.owner !== 'me' && !c.is_public)) return reply(404, { detail: 'Not found.' });
+          return reply(200, { id, title: 'Clip ' + id.slice(0, 4), is_public: c.is_public, is_trashed: c.is_trashed });
         }
 
         // POST /api/playlist/create/
         if (req.method() === 'POST' && u.pathname === '/api/playlist/create/') {
+          if (createDelayMs) await sleep(createDelayMs);
           const name = (body && body.name) || 'Untitled';
-          playlists.set(CREATED_PL, { id: CREATED_PL, name, clips: [], forceV1: false });
-          return route.fulfill({
-            status: 200,
-            headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders),
-            body: JSON.stringify({ id: CREATED_PL, name, playlist_clips: [], num_total_results: 0 })
-          });
+          const id = playlistIdAt(++createCount);
+          playlists.set(id, { id, name, clips: [], forceV1: false, trashed: false });
+          return reply(200, { id, name, playlist_clips: [], num_total_results: 0 });
         }
 
-        // GET /api/playlist/<id>/
+        // GET /api/playlist/<id>/?page=<n>
         const mGet = /^\/api\/playlist\/([0-9a-f-]{36})\/?$/i.exec(u.pathname);
         if (req.method() === 'GET' && mGet) {
           const pl = playlists.get(mGet[1].toLowerCase());
-          if (!pl) {
-            return route.fulfill({ status: 404, headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders), body: JSON.stringify({ detail: 'Playlist not found.' }) });
-          }
-          return route.fulfill({
-            status: 200,
-            headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders),
-            body: JSON.stringify({
-              id: pl.id,
-              name: pl.name,
-              num_total_results: pl.clips.length,
-              playlist_clips: pl.clips.map((cid) => ({ clip: { id: cid } }))
-            })
+          if (!pl) return reply(404, { detail: 'Playlist not found.' });
+          const page = Math.max(1, Number(u.searchParams.get('page')) || 1);
+          const rows = pl.clips.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+          return reply(200, {
+            id: pl.id,
+            name: pl.name,
+            is_trashed: pl.trashed,
+            num_total_results: pl.clips.length,
+            playlist_clips: rows.map((cid) => ({ clip: { id: cid } }))
           });
         }
 
@@ -167,36 +216,24 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
         const mAddV2 = /^\/api\/playlist\/v2\/([0-9a-f-]{36})\/tracks\/add$/i.exec(u.pathname);
         if (req.method() === 'POST' && mAddV2) {
           const pl = playlists.get(mAddV2[1].toLowerCase());
-          if (!pl) return route.fulfill({ status: 404, headers: corsHeaders, body: JSON.stringify({ detail: 'Not found' }) });
-          if (pl.forceV1) {
-            return route.fulfill({ status: 404, headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders), body: JSON.stringify({ detail: 'V2 disabled for fixture' }) });
-          }
+          if (!pl) return reply(404, { detail: 'Not found' });
+          if (pl.forceV1) return reply(404, { detail: 'V2 disabled for fixture' });
           const incoming = (body && Array.isArray(body.clip_ids)) ? body.clip_ids : [];
           pl.clips.push(...incoming);
-          return route.fulfill({
-            status: 200,
-            headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders),
-            body: JSON.stringify({ successes: incoming, failures: [] })
-          });
+          return reply(200, { successes: incoming, failures: [] });
         }
 
         // POST /api/playlist/update_clips/ (V1 fallback)
         if (req.method() === 'POST' && u.pathname === '/api/playlist/update_clips/') {
           const pid = body && typeof body.playlist_id === 'string' ? body.playlist_id.toLowerCase() : '';
           const pl = playlists.get(pid);
-          if (!pl || body.update_type !== 'add') {
-            return route.fulfill({ status: 400, headers: corsHeaders, body: JSON.stringify({ detail: 'Bad update_clips' }) });
-          }
+          if (!pl || body.update_type !== 'add') return reply(400, { detail: 'Bad update_clips' });
           const incoming = (body.metadata && Array.isArray(body.metadata.clip_ids)) ? body.metadata.clip_ids : [];
           pl.clips.push(...incoming);
-          return route.fulfill({
-            status: 200,
-            headers: Object.assign({ 'content-type': 'application/json' }, corsHeaders),
-            body: JSON.stringify({ ok: true })
-          });
+          return reply(200, { ok: true });
         }
 
-        return route.fulfill({ status: 404, headers: corsHeaders, body: JSON.stringify({ detail: 'Unhandled mock route' }) });
+        return reply(404, { detail: 'Unhandled mock route' });
       }
 
       if (u.hostname === 'suno.com' || u.hostname.endsWith('.suno.com')) {
@@ -238,6 +275,10 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     let [sw] = ctx.serviceWorkers();
     if (!sw) sw = await ctx.waitForEvent('serviceworker');
     const extId = sw.url().split('/')[2];
+    const bridgeStorage = (worker) => worker.evaluate(async () => ({
+      local: await chrome.storage.local.get(null),
+      session: await chrome.storage.session.get(null)
+    }));
 
     // ---- 1. Open mock logged-in suno.com tab + uninjected Host Deck tab (holdDeckAsset delays document_idle)
     const sunoTab = await ctx.newPage();
@@ -248,6 +289,41 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     deck.on('pageerror', (e) => errors.push('deck: ' + e.message));
     await deck.goto(BASE + '?preexisting=1', { waitUntil: 'domcontentloaded' });
     await until(deck, () => !!window.__aiuDeck);
+    // Everything the deck sends to and hears from the bridge, for the checks below.
+    await deck.evaluate(() => {
+      window.__bridgeResults = [];
+      window.__bridgeExports = [];
+      window.__bridgeCleared = [];
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (e.source !== window || !d || typeof d !== 'object') return;
+        if (d.type === 'AIU_SUNO_PLAYLIST_RESULT') window.__bridgeResults.push(d);
+        if (d.type === 'AIU_EXPORT_SUNO_PLAYLIST') window.__bridgeExports.push(d);
+        if (d.type === 'AIU_SUNO_PLAYLIST_CLEARED') window.__bridgeCleared.push(d);
+      });
+    });
+    // Clicks New / Clear Playlist and waits until the bridge has confirmed that it forgot its playlist.
+    const clearAndWait = async () => {
+      const seen = await deck.evaluate(() => window.__bridgeCleared.length);
+      await deck.locator('#btnClearPartyPlaylist').click();
+      await until(deck, (n) => window.__bridgeCleared.length > n, seen);
+      const answer = await deck.evaluate(() => window.__bridgeCleared[window.__bridgeCleared.length - 1]);
+      assert.equal(answer.ok, true, 'bridge confirmed the clear');
+      return answer;
+    };
+    const resultCount = () => deck.evaluate(() => window.__bridgeResults.length);
+    const exportCount = () => deck.evaluate(() => window.__bridgeExports.length);
+    const resultAt = (i) => deck.evaluate((n) => window.__bridgeResults[n], i);
+    const waitResults = async (n) => { await until(deck, (want) => window.__bridgeResults.length >= want, n); };
+    const resultFor = async (requestId) => {
+      await until(deck, (id) => window.__bridgeResults.some((r) => r.requestId === id), requestId);
+      return deck.evaluate((id) => window.__bridgeResults.find((r) => r.requestId === id), requestId);
+    };
+    const post = (msg) => deck.evaluate((m) => { window.postMessage(m, location.origin); }, msg);
+    const toast = () => deck.locator('#deckToast').textContent();
+    const sendLabel = async () => (await deck.locator('#btnSendSunoPlaylist').textContent()).trim();
+    const ledger = (pl) => deck.evaluate((id) => (window.__aiuDeck.sunoSyncState().syncedByPlaylist || {})[id] || null, pl);
+    const targetValue = () => deck.locator('#inputTargetSunoPlaylist').inputValue();
 
     // Verify deck tab initially hasn't fired document_idle content script yet
     const preInjected = await deck.evaluate(() => document.documentElement.dataset.aiuSunoBridge || '');
@@ -261,14 +337,22 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     await until(deck, () => document.documentElement.dataset.aiuSunoBridge === 'ready');
     await until(deck, () => /Bridge: Suno Ready|Bridge: Connected/.test(document.querySelector('#sunoBridgeBadge').textContent));
     assert.equal(await deck.locator('#btnSendSunoPlaylist').isDisabled(), false);
+    assert.deepEqual(await deck.evaluate(() => ({
+      bridge: document.documentElement.dataset.aiuSunoBridgeVersion,
+      schema: document.documentElement.dataset.aiuSunoBridgeSchema,
+      deck: document.documentElement.dataset.partyPlaylistVersion
+    })), { bridge: '6.1.2', schema: '15', deck: 'v15' }, 'bridge 6.1.2 and deck v15 shake hands on contract 15');
     releaseDeckRoutes();
     await sleep(250);
-    ok('auto-injects into pre-existing open Host Deck tab without reload and detects signed-in suno.com tab');
+    ok('auto-injects into pre-existing open Host Deck tab without reload, detects signed-in suno.com tab, v15 handshake');
 
-    // ---- 2. Blank target auto-creates dated AIU playlist on Played transition + skips yt-* / placeholders + verified headers + 0 stored tokens
+    // ---- 2. Blank target: clip lookup, then auto-create of the dated AIU playlist on Played + verified headers + 0 stored tokens
     await deck.bringToFront();
-    assert.equal(await deck.locator('#inputTargetSunoPlaylist').inputValue(), '');
+    assert.equal(await targetValue(), '');
     assert.equal(await deck.locator('#btnAutoSyncSuno').getAttribute('aria-pressed'), 'true');
+    assert.equal(await deck.locator('#btnPublicOnlySuno').getAttribute('aria-pressed'), 'true', 'Unpublished Vault Shield defaults ON');
+    assert.equal((await deck.locator('#btnPublicOnlySuno').textContent()).trim(), 'Vault Shield: ON');
+    assert.equal(await deck.evaluate(() => localStorage.getItem('aiu_suno_public_only_v1')), null, 'default needs no stored value');
     assert.equal(await deck.locator('#btnCopySunoPlaylistLink').isDisabled(), true);
     assert.equal(await deck.locator('#btnOpenSunoPlaylist').isDisabled(), true);
 
@@ -277,10 +361,13 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
       'https://www.youtube.com/watch?v=' + YT,
       'https://suno.com/song/' + B,
       'Title Card - @Host',
-      'https://suno.com/song/' + C
+      'https://suno.com/song/' + W,
+      'https://suno.com/song/' + C,
+      'https://suno.com/song/' + G,
+      'https://suno.com/song/' + T
     ].join('\n'));
     await deck.locator('#btnFetchAndSubmit').click();
-    await until(deck, () => window.__aiuDeck.getState().tracks.length === 5 && !document.querySelector('#btnFetchAndSubmit').disabled);
+    await until(deck, () => window.__aiuDeck.getState().tracks.length === 8 && !document.querySelector('#btnFetchAndSubmit').disabled);
 
     // Play A -> advance to YT so A transitions into Played -> Auto-Add + Auto-Sync creates playlist & adds [A]
     await deck.locator('#btnAdvanceNext').click();
@@ -288,70 +375,134 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     await deck.locator('#btnAdvanceNext').click();
     await until(deck, (yt) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === 'yt-' + yt, YT);
 
-    // Wait for Auto-Sync to create CREATED_PL and populate #inputTargetSunoPlaylist
-    await until(deck, (pl) => document.querySelector('#inputTargetSunoPlaylist').value === 'https://suno.com/playlist/' + pl, CREATED_PL);
-    assert.deepEqual(playlists.get(CREATED_PL).clips, [A]);
-    assert.match(playlists.get(CREATED_PL).name, /^AI: UNDERGROUND — Live Set \(\d{4}-\d{2}-\d{2}\)$/);
-    assert.equal(apiCalls.length, 2, '1 POST /api/playlist/create/ + 1 POST /api/playlist/v2/<id>/tracks/add');
+    // Wait for Auto-Sync to create the first playlist and populate #inputTargetSunoPlaylist
+    const P1 = playlistIdAt(1);
+    await until(deck, (pl) => document.querySelector('#inputTargetSunoPlaylist').value === 'https://suno.com/playlist/' + pl, P1);
+    assert.deepEqual(playlists.get(P1).clips, [A]);
+    assert.match(playlists.get(P1).name, /^AI: UNDERGROUND — Live Set \(\d{4}-\d{2}-\d{2}\)$/);
+    const datedTitle = playlists.get(P1).name;
+    assert.deepEqual(apiCalls.map((c) => c.method + ' ' + c.path), [
+      'GET /api/clip/' + A,
+      'POST /api/playlist/create/',
+      'POST /api/playlist/v2/' + P1 + '/tracks/add'
+    ], 'the clip is verified before a playlist is created, then 1 create + 1 add');
     for (const call of apiCalls) {
       assert.equal(call.auth, 'Bearer ' + CLERK_JWT);
       assert.equal(call.deviceId, DEVICE_ID);
       const bt = JSON.parse(call.browserToken);
       assert.ok(JSON.parse(Buffer.from(bt.token, 'base64').toString('utf8')).timestamp > 0);
     }
+    const firstExport = await deck.evaluate(() => window.__bridgeExports[0]);
+    assert.equal(firstExport.schemaVersion, 15);
+    assert.equal(firstExport.publicOnly, true);
+    assert.equal(firstExport.playlistId, null);
 
-    // Verify ZERO tokens stored in extension storage or deck storage
-    const storedExt = await sw.evaluate(async () => ({
-      local: await chrome.storage.local.get(null),
-      session: await chrome.storage.session.get(null)
-    }));
+    // Verify ZERO tokens stored in extension storage or deck storage; the persisted bridge state is ids and names only.
+    const storedExt = await bridgeStorage(sw);
     const storedDeck = await deck.evaluate(() => JSON.stringify(localStorage));
     assert.ok(!JSON.stringify(storedExt).includes(CLERK_JWT) && !storedDeck.includes(CLERK_JWT), '0 stored tokens anywhere');
+    for (const area of ['local', 'session']) {
+      const st = storedExt[area].aiuSunoBridgeState;
+      assert.equal(st.playlistId, P1, area + ': playlistId persisted');
+      assert.equal(st.autoCreated, true, area + ': autoCreated persisted');
+      assert.deepEqual(st.syncedByPlaylist[P1], [A], area + ': syncedByPlaylist persisted');
+      assert.equal(Object.values(st.nonces).filter((n) => n.state === 'done').length, 1, area + ': requestId nonce persisted');
+      assert.deepEqual(Object.keys(st).sort(), ['autoCreated', 'autoTitle', 'nonces', 'playlistId', 'playlistName', 'syncedByPlaylist', 'updatedAt', 'v']);
+    }
 
     // Copy Suno Playlist Link is now enabled and copies exact URL
     assert.equal(await deck.locator('#btnCopySunoPlaylistLink').isDisabled(), false);
     assert.equal(await deck.locator('#btnOpenSunoPlaylist').isDisabled(), false);
     await deck.locator('#btnCopySunoPlaylistLink').click();
-    assert.equal(await deck.locator('#btnCopySunoPlaylistLink').getAttribute('data-last-copied'), 'https://suno.com/playlist/' + CREATED_PL);
-    ok('auto-creates dated Suno playlist on Played with verified Clerk Bearer/Browser-Token/Device-Id headers & 0 stored tokens');
+    assert.equal(await deck.locator('#btnCopySunoPlaylistLink').getAttribute('data-last-copied'), 'https://suno.com/playlist/' + P1);
+    ok('clip lookup then auto-create of the dated Suno playlist on Played; verified Clerk Bearer/Browser-Token/Device-Id headers; 0 stored tokens');
 
-    // ---- 3. Advance past YouTube track -> 0 API calls for yt-*; then #btnCaptureStableQueue pushes ONLY newly added [B, C] with 0 double-adds
+    // ---- 3. Unpublished Vault Shield: Capture Stable Queue sends [B, W, C, G, T]; only guest-public B and owned-public C are added, in order
     const callsBeforeYt = apiCalls.length;
     await deck.locator('#btnAdvanceNext').click(); // YT -> Played, Now Playing = B
     await until(deck, (b) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === b, B);
     await sleep(350);
     assert.equal(apiCalls.length, callsBeforeYt, 'non-Suno yt-* track skipped cleanly with 0 Suno API calls');
 
-    // Now Playing = B, Pre-cue = Title Card (placeholder, skipped), Active Queue = [C]
+    // B's lookup is held so C, W, G and T answer first: the add order must still be the input order.
+    clipDelay.set(B, 400);
+    let seenResults = await resultCount();
     await deck.locator('#btnCaptureStableQueue').click();
     await until(deck, (pl) => {
       const st = window.__aiuDeck.sunoSyncState();
       return st.syncedByPlaylist && st.syncedByPlaylist[pl] && st.syncedByPlaylist[pl].length === 3;
-    }, CREATED_PL);
-    assert.deepEqual(playlists.get(CREATED_PL).clips, [A, B, C], 'A not double-added; [B, C] appended in exact order');
-    const captureAddCalls = apiCalls.slice(callsBeforeYt).filter((c) => c.method === 'POST' && c.path.includes('/tracks/add'));
+    }, P1);
+    clipDelay.clear();
+    assert.deepEqual(await deck.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT, B, W, C, G, T]);
+    assert.deepEqual(playlists.get(P1).clips, [A, B, C], 'A not double-added; guest-public B and owned C appended in exact order; W, G, T kept out');
+    const captureCalls = apiCalls.slice(callsBeforeYt);
+    const captureAddCalls = captureCalls.filter((c) => c.method === 'POST' && c.path.includes('/tracks/add'));
     assert.equal(captureAddCalls.length, 1);
     assert.deepEqual(captureAddCalls[0].body, { clip_ids: [B, C] });
+    assert.deepEqual(captureCalls.filter((c) => c.path.startsWith('/api/clip/')).map((c) => c.path.slice(10)).sort(), [B, W, C, G, T].sort(),
+      'every candidate, owned or guest, was looked up through /api/clip/<uuid>');
+    assert.equal(calls(/\/api\/feed/).length, 0, 'owner-only /api/feed/ never called');
+    await waitResults(seenResults + 1);
+    const shieldResult = await resultAt(seenResults);
+    assert.equal(shieldResult.ok, true);
+    assert.equal(shieldResult.publicOnly, true);
+    assert.deepEqual(shieldResult.addedClipIds, [B, C]);
+    assert.deepEqual(shieldResult.skippedUnpublished, [W, G], 'owned WIP and guest-unpublished reported as skippedUnpublished, in order');
+    assert.deepEqual(shieldResult.skippedTrashed, [T]);
+    assert.match(await toast(), /2 unpublished blocked by Vault Shield/);
+    assert.equal(await deck.locator('#partyPlaylistContainer .party-blocked-tag').count(), 3, 'W, G and T rows are tagged BLOCKED');
+    assert.match(await deck.locator('#sunoSyncStatus').textContent(), /3\/6 Suno track\(s\) synced · 3 blocked/);
 
-    // Clicking #btnSendSunoPlaylist again when all 3 are already synced makes 0 duplicate tracks/add calls
-    const callsBeforeRepeat = apiCalls.length;
+    // A manual Send re-checks the blocked clips (lookups only) and adds nothing.
+    let before = apiCalls.length;
+    seenResults = await resultCount();
     await deck.locator('#btnSendSunoPlaylist').click();
-    await sleep(300);
-    assert.equal(apiCalls.length, callsBeforeRepeat, '0 duplicate API calls when playlist is already synced');
-    assert.match(await deck.locator('#deckToast').textContent(), /already synced/);
-    ok('skips yt-* and placeholders, auto-syncs [B, C] on Capture Stable Queue, and prevents double-adds');
+    await waitResults(seenResults + 1);
+    assert.equal(apiCalls.slice(before).filter((c) => c.method === 'POST').length, 0, '0 adds / creates for blocked clips');
+    assert.deepEqual(playlists.get(P1).clips, [A, B, C]);
+    assert.match(await toast(), /No Suno tracks were added · 2 unpublished blocked by Vault Shield · 1 trashed skipped/);
+    // Auto-sync does not keep retrying clips the shield already refused.
+    before = apiCalls.length;
+    await deck.locator('#btnCaptureStableQueue').click();
+    await sleep(400);
+    assert.equal(apiCalls.length, before, '0 API calls: blocked clips are not auto-retried');
 
-    // ---- 4. Switch target to existing suno.com/playlist/<EXISTING_PL_V1> (already has [A] on server, uses V1 /api/playlist/update_clips/ fallback)
+    // Vault Shield OFF (publicOnly:false): the owned unpublished WIP goes in; the trashed and the invisible guest clip still do not.
+    await deck.locator('#btnPublicOnlySuno').click();
+    assert.equal(await deck.locator('#btnPublicOnlySuno').getAttribute('aria-pressed'), 'false');
+    assert.equal((await deck.locator('#btnPublicOnlySuno').textContent()).trim(), 'Vault Shield: OFF');
+    assert.equal(await deck.evaluate(() => localStorage.getItem('aiu_suno_public_only_v1')), 'off');
+    seenResults = await resultCount();
+    await deck.locator('#btnSendSunoPlaylist').click();
+    await waitResults(seenResults + 1);
+    const offResult = await resultAt(seenResults);
+    assert.equal(offResult.publicOnly, false);
+    assert.deepEqual(offResult.addedClipIds, [W]);
+    assert.deepEqual(offResult.skippedTrashed, [T], 'trashed is dropped even with the shield off');
+    assert.deepEqual(offResult.skippedUnavailable, [G]);
+    assert.deepEqual(playlists.get(P1).clips, [A, B, C, W]);
+    await deck.locator('#btnPublicOnlySuno').click();
+    assert.equal(await deck.locator('#btnPublicOnlySuno').getAttribute('aria-pressed'), 'true');
+    assert.equal(await deck.evaluate(() => localStorage.getItem('aiu_suno_public_only_v1')), 'on');
+    ok('Unpublished Vault Shield: owned WIP / guest-unpublished / trashed blocked, guest-public allowed, exact order, shield OFF lets the WIP in');
+
+    // ---- 4. Switch target to existing suno.com/playlist/<EXISTING_PL_V1> (25 clips on 2 pages, A on page 2, V1 fallback)
     await deck.locator('#inputTargetSunoPlaylist').fill('https://suno.com/playlist/' + EXISTING_PL_V1);
     await deck.locator('#inputTargetSunoPlaylist').dispatchEvent('change');
     assert.equal(await deck.evaluate(() => window.__aiuDeck.sunoSyncState().playlistId), EXISTING_PL_V1);
+    assert.equal(await deck.evaluate(() => window.__aiuDeck.sunoSyncState().autoCreated), false, 'a pasted playlist is not marked auto-created');
 
+    before = apiCalls.length;
     await deck.locator('#btnSendSunoPlaylist').click();
     await until(deck, (pl) => {
       const st = window.__aiuDeck.sunoSyncState();
       return st.syncedByPlaylist && st.syncedByPlaylist[pl] && st.syncedByPlaylist[pl].length === 3;
     }, EXISTING_PL_V1);
-    assert.deepEqual(playlists.get(EXISTING_PL_V1).clips, [A, B, C], 'server-side dedup skipped A and added [B, C] via V1 update_clips fallback');
+    assert.deepEqual(apiCalls.slice(before).filter((c) => c.method === 'GET' && c.path.startsWith('/api/playlist/')).map((c) => c.path), [
+      '/api/playlist/' + EXISTING_PL_V1 + '/?page=1',
+      '/api/playlist/' + EXISTING_PL_V1 + '/?page=2'
+    ], 'paginated read: page 1 then page 2');
+    assert.deepEqual(playlists.get(EXISTING_PL_V1).clips, fillers.concat([A, B, C]), 'server-side dedup found A on page 2 and added [B, C] via V1 update_clips fallback');
     const v1Call = apiCalls.find((c) => c.path === '/api/playlist/update_clips/');
     assert.ok(v1Call, 'exercised V1 /api/playlist/update_clips/ fallback');
     assert.deepEqual(v1Call.body, {
@@ -359,21 +510,205 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
       update_type: 'add',
       metadata: { clip_ids: [B, C] }
     });
-    ok('existing target playlist URL: server-side GET dedup + V1 /api/playlist/update_clips/ fallback');
+    ok('existing target playlist URL: paginated GET dedup (?page=1..2) + V1 /api/playlist/update_clips/ fallback');
 
-    // ---- 5. Popup UI stats & signed-out error handling
+    // ---- 5. Pre-v15 block: an untagged ~200-row dump never reaches Suno and shows the reopen toast
+    before = apiCalls.length;
+    const dump = Array.from({ length: 200 }, (_, i) => dumpClip(i + 1));
+    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', requestId: 'legacy_dump_1', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: dump, mode: 'manual' });
+    const staleRes = await resultFor('legacy_dump_1');
+    assert.equal(staleRes.ok, false);
+    assert.equal(staleRes.errorCode, 'stale_deck');
+    assert.match(staleRes.error, /reopen/i);
+    assert.match(await toast(), /Stale Host Deck tab \(pre-v15\) blocked.*reopen the AIU Host Deck/);
+    assert.equal(await deck.locator('#deckToast').evaluate((el) => !el.classList.contains('hidden')), true, 'reopen toast is visible');
+    // Tagged message, but the page does not carry dataset.partyPlaylistVersion (a spoofed / half-updated deck).
+    await deck.evaluate(() => { delete document.documentElement.dataset.partyPlaylistVersion; });
+    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId: 'legacy_dump_2', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: dump, mode: 'manual' });
+    assert.equal((await resultFor('legacy_dump_2')).errorCode, 'stale_deck');
+    await deck.evaluate(() => { document.documentElement.dataset.partyPlaylistVersion = 'v15'; });
+    // The background worker refuses an untagged payload on its own too (defense in depth behind the content script).
+    const direct = await popup.evaluate((ids) => chrome.runtime.sendMessage({
+      type: 'AIU_SYNC_SUNO_PLAYLIST',
+      payload: { requestId: 'legacy_dump_3', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: ids, mode: 'manual' }
+    }), dump);
+    assert.equal(direct.errorCode, 'stale_deck');
+    await sleep(300);
+    assert.equal(apiCalls.length, before, '0 Suno API calls for 3 pre-v15 dumps');
+    assert.equal(playlists.size, 2, 'no playlist was created for a dump');
+    ok('pre-v15 block: untagged 200-row dump refused by content script and by background, reopen toast shown, 0 Suno calls');
+
+    // ---- 6. Double-click -> 1 playlist with N unique clips
+    await deck.locator('#btnAutoSyncSuno').click(); // OFF: the next captures must not sync by themselves
+    assert.equal(await deck.locator('#btnAutoSyncSuno').getAttribute('aria-pressed'), 'false');
+    const firstClear = await clearAndWait();
+    assert.equal(firstClear.previousPlaylistId, P1, 'the bridge forgot the playlist it had auto-created');
+    assert.equal(await targetValue(), '');
+    const clearedState = (await bridgeStorage(sw)).local.aiuSunoBridgeState;
+    assert.equal(clearedState.playlistId, '');
+    assert.equal(clearedState.autoCreated, false);
+    assert.deepEqual(clearedState.syncedByPlaylist, {}, '#btnClearPartyPlaylist cleared the bridge state too');
+
+    // 6a. Two requests in the same tick, blank target, different request ids: the bridge queue makes ONE playlist.
+    const createsBeforeRace = createCount;
+    before = apiCalls.length;
+    await deck.evaluate(({ ids, title }) => {
+      for (const requestId of ['race_1', 'race_2']) {
+        window.postMessage({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId, showTitle: title, playlistId: null, sunoClipIds: ids, allSunoClipIds: ids, mode: 'manual', publicOnly: true }, location.origin);
+      }
+    }, { ids: racers, title: datedTitle });
+    const race1 = await resultFor('race_1');
+    const race2 = await resultFor('race_2');
+    assert.equal(createCount - createsBeforeRace, 1, 'exactly 1 playlist for 2 simultaneous requests');
+    const P2 = playlistIdAt(createCount);
+    assert.equal(race1.created, true);
+    assert.equal(race2.created, false);
+    assert.equal(race1.playlistId, P2);
+    assert.equal(race2.playlistId, P2);
+    assert.deepEqual(playlists.get(P2).clips, racers, '35 unique clips, in order, no duplicates');
+    assert.equal(new Set(playlists.get(P2).clips).size, 35);
+    assert.deepEqual(race2.addedClipIds, []);
+    assert.equal(race2.skippedClipIds.length, 35);
+    assert.deepEqual(apiCalls.slice(before).filter((c) => /tracks\/add$/.test(c.path)).map((c) => c.body.clip_ids.length), [30, 5], 'batches of 30, in order');
+    assert.deepEqual(apiCalls.slice(before).filter((c) => /tracks\/add$/.test(c.path)).flatMap((c) => c.body.clip_ids), racers);
+
+    // 6b. A real double-click on #btnSendSunoPlaylist: one request, button locked with 'Syncing X/Y...' while in flight.
+    assert.equal((await clearAndWait()).previousPlaylistId, P2);
+    await deck.locator('#btnCaptureStableQueue').click(); // Now Playing B + queue [W, C, G, T] (Title Card skipped)
+    assert.deepEqual(await deck.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [B, W, C, G, T]);
+    await sleep(300);
+    const createsBeforeDbl = createCount;
+    const exportsBeforeDbl = await exportCount();
+    createDelayMs = 900;
+    await deck.locator('#btnSendSunoPlaylist').dblclick();
+    await until(deck, () => {
+      const b = document.querySelector('#btnSendSunoPlaylist');
+      return b.disabled && /^Syncing \d+\/5\.\.\.$/.test(b.textContent.trim());
+    });
+    assert.equal(await deck.locator('#btnSendSunoPlaylist').getAttribute('aria-busy'), 'true');
+    await deck.locator('#btnSendSunoPlaylist').dispatchEvent('click'); // a third click while locked
+    assert.match(await deck.locator('#sunoSyncStatus').textContent(), /Syncing \d+\/5 Suno track\(s\)/);
+    await until(deck, () => /^https:\/\/suno\.com\/playlist\//.test(document.querySelector('#inputTargetSunoPlaylist').value));
+    createDelayMs = 0;
+    const P3 = playlistIdAt(createCount);
+    assert.equal(createCount - createsBeforeDbl, 1, 'double-click created exactly 1 playlist');
+    assert.equal((await exportCount()) - exportsBeforeDbl, 1, 'double-click sent exactly 1 sync request');
+    assert.equal(await targetValue(), 'https://suno.com/playlist/' + P3);
+    assert.deepEqual(playlists.get(P3).clips, [B, C], '1 playlist, N unique clips');
+    await until(deck, () => {
+      const b = document.querySelector('#btnSendSunoPlaylist');
+      return !b.disabled && b.textContent.trim() === 'Send to Suno Playlist' && !b.hasAttribute('aria-busy');
+    });
+    assert.equal(await deck.evaluate(() => window.__aiuDeck.sunoSyncState().autoCreated), true);
+    ok('double-click: 2 simultaneous requests -> 1 playlist with 35 unique clips in batches of 30; real dblclick -> 1 request, locked "Syncing X/Y..."');
+
+    // ---- 7. 404 recovery: the auto-created playlist was deleted on suno.com
+    playlists.delete(P3);
+    await deck.locator('#btnPublicOnlySuno').click(); // Vault Shield OFF so W is pending and the rebuilt list is [B, W, C]
+    const createsBefore404 = createCount;
+    seenResults = await resultCount();
+    await deck.locator('#btnSendSunoPlaylist').click();
+    await waitResults(seenResults + 1);
+    const recovered = await resultAt(seenResults);
+    const P4 = playlistIdAt(createCount);
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.recreated, true);
+    assert.equal(recovered.created, true);
+    assert.equal(recovered.previousPlaylistId, P3);
+    assert.equal(recovered.playlistId, P4);
+    assert.equal(createCount - createsBefore404, 1);
+    assert.deepEqual(recovered.addedClipIds, [B, W, C], 'recreated from the whole Party Playlist, in order');
+    assert.deepEqual(playlists.get(P4).clips, [B, W, C]);
+    assert.equal(await targetValue(), 'https://suno.com/playlist/' + P4);
+    assert.match(await toast(), /Old Suno playlist was deleted — created/);
+    assert.equal(await ledger(P3), null, 'deck dropped the deleted playlist ledger');
+    assert.deepEqual(await ledger(P4), [B, W, C]);
+    const after404 = (await bridgeStorage(sw)).local.aiuSunoBridgeState;
+    assert.equal(after404.playlistId, P4);
+    assert.equal(after404.syncedByPlaylist[P3], undefined, 'bridge cleared the deleted playlist ledger');
+    await deck.locator('#btnPublicOnlySuno').click(); // back ON
+    assert.equal(await deck.locator('#btnPublicOnlySuno').getAttribute('aria-pressed'), 'true');
+    // A pasted (not auto-created) playlist that is gone is reported, never recreated.
+    const createsBeforePaste = createCount;
+    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId: 'gone_paste_1', showTitle: datedTitle, playlistId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', sunoClipIds: [A], allSunoClipIds: [A], mode: 'auto', publicOnly: true });
+    const gonePaste = await resultFor('gone_paste_1');
+    assert.equal(gonePaste.errorCode, 'playlist_not_found');
+    assert.equal(createCount, createsBeforePaste);
+    ok('404 recovery: deleted auto-created playlist cleared + recreated with [B, W, C]; a missing pasted playlist is not recreated');
+
+    // ---- 8. MV3 sleep: stop the extension service worker; the restarted worker resumes the same playlist
+    const beforeSleep = await bridgeStorage(sw);
+    for (const area of ['local', 'session']) {
+      const st = beforeSleep[area].aiuSunoBridgeState;
+      assert.equal(st.playlistId, P4, area + ' has playlistId before sleep');
+      assert.equal(st.autoCreated, true);
+      assert.deepEqual(st.syncedByPlaylist[P4], [B, W, C]);
+    }
+    await sw.evaluate(() => { globalThis.__aiuPreSleepMarker = 'awake'; });
+    assert.equal(await sw.evaluate(() => globalThis.__aiuPreSleepMarker), 'awake');
+    // Chrome's own stop is what a 30s idle does to an MV3 worker. Running states are read from the browser
+    // (ServiceWorker.workerVersionUpdated); Playwright keeps one handle across the restart.
+    const swStates = [];
+    const cdp = await ctx.newCDPSession(popup);
+    cdp.on('ServiceWorker.workerVersionUpdated', (e) => { for (const v of e.versions) swStates.push(v.runningStatus); });
+    await cdp.send('ServiceWorker.enable');
+    await cdp.send('ServiceWorker.stopAllWorkers');
+    for (let i = 0; i < 80 && !swStates.includes('stopped'); i++) await sleep(100);
+    assert.ok(swStates.includes('stopped'), 'extension service worker was stopped: ' + swStates.join(','));
+    const stoppedAt = swStates.lastIndexOf('stopped');
+    // The deck never heard an answer, so it asks again with a BLANK target (same dated title) plus one new clip.
+    const createsBeforeSleep = createCount;
+    before = apiCalls.length;
+    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId: 'after_sleep_1', showTitle: datedTitle, playlistId: null, sunoClipIds: [B, W, C, X], allSunoClipIds: [B, W, C, X], mode: 'auto', publicOnly: true });
+    const afterSleep = await resultFor('after_sleep_1');
+    assert.ok(swStates.slice(stoppedAt).includes('running'), 'a restarted service worker answered: ' + swStates.join(','));
+    assert.equal(await sw.evaluate(() => globalThis.__aiuPreSleepMarker), undefined, 'in-memory state was lost: this is a fresh MV3 worker');
+    const sw2 = sw;
+    assert.equal(afterSleep.ok, true);
+    assert.equal(afterSleep.created, false, 'no second playlist after the worker slept');
+    assert.equal(afterSleep.playlistId, P4);
+    assert.deepEqual(afterSleep.addedClipIds, [X]);
+    assert.equal(createCount, createsBeforeSleep);
+    assert.deepEqual(playlists.get(P4).clips, [B, W, C, X]);
+    assert.equal(apiCalls.slice(before).filter((c) => c.method === 'POST' && c.path === '/api/playlist/create/').length, 0);
+    // requestId nonce survives the sleep: replaying a finished request makes 0 API calls.
+    before = apiCalls.length;
+    const replayCount = await resultCount();
+    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId: 'after_sleep_1', showTitle: datedTitle, playlistId: null, sunoClipIds: [B, W, C, X], allSunoClipIds: [B, W, C, X], mode: 'auto', publicOnly: true });
+    await waitResults(replayCount + 1);
+    const replay = await resultAt(replayCount);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.playlistId, P4);
+    assert.equal(apiCalls.length, before, 'replayed requestId answered from the persisted nonce with 0 API calls');
+    const storedAfter = await bridgeStorage(sw2);
+    assert.ok(!JSON.stringify(storedAfter).includes(CLERK_JWT), '0 stored tokens after every flow');
+    assert.deepEqual(storedAfter.local.aiuSunoBridgeState.syncedByPlaylist[P4], [B, W, C, X]);
+    assert.deepEqual(storedAfter.session.aiuSunoBridgeState, storedAfter.local.aiuSunoBridgeState, 'local and session copies agree');
+    ok('MV3 sleep: stopped service worker restarts, reuses persisted playlistId/autoCreated/syncedByPlaylist, 0 new playlists, nonce replay = 0 calls');
+
+    // ---- 9. Popup UI stats & signed-out error handling
+    const allResults = await deck.evaluate(() => window.__bridgeResults);
+    const okRuns = allResults.filter((r) => r.ok && !r.replayed);
+    const blockedTotal = okRuns.reduce((n, r) => n + r.skippedUnpublished.length + r.skippedTrashed.length, 0);
     await popup.bringToFront();
     await popup.locator('#btnReconnect').click();
-    await until(popup, () => /3 sync\(s\) · 5 track\(s\) added · 1 playlist\(s\) created/.test(document.querySelector('#stats').textContent));
-    assert.match(await popup.locator('#lastSync').textContent(), /Existing V1 Fallback Set/);
+    const statsLine = okRuns.length + ' sync(s) · ' + addedTotal() + ' track(s) added · ' + createCount + ' playlist(s) created · ' + blockedTotal + ' unpublished/trashed blocked';
+    await until(popup, (line) => document.querySelector('#stats').textContent.includes(line), statsLine);
+    assert.equal(createCount, 4, '4 playlists in the whole run: first auto-create, race, double-click, 404 recreate');
+    assert.match(await popup.locator('#lastSync').textContent(), /AI: UNDERGROUND — Live Set/);
+    assert.match(await popup.locator('#hint').textContent(), /Unpublished songs stay out/);
 
     // Simulate signed-out suno.com tab and start a new Party Playlist -> clear actionable message
     await sunoTab.evaluate(() => { window.__signedIn = false; });
     await deck.bringToFront();
+    await deck.locator('#btnAutoSyncSuno').click(); // back ON
+    assert.equal(await deck.locator('#btnAutoSyncSuno').getAttribute('aria-pressed'), 'true');
     await deck.locator('#btnClearPartyPlaylist').click();
-    assert.equal(await deck.locator('#inputTargetSunoPlaylist').inputValue(), '');
-    await deck.locator('#btnCaptureStableQueue').click(); // captures B, C from active deck into fresh partyPlaylist; auto-sync attempts & surfaces sign-in notice
+    assert.equal(await targetValue(), '');
+    await deck.locator('#btnCaptureStableQueue').click(); // captures the active deck into a fresh partyPlaylist; auto-sync attempts & surfaces sign-in notice
     await until(deck, () => /not signed in/i.test(document.querySelector('#sunoSyncStatus').textContent));
+    assert.equal(await deck.locator('#btnSendSunoPlaylist').isDisabled(), false, 'button unlocks after a failed sync');
+    assert.equal(await sendLabel(), 'Send to Suno Playlist');
     ok('popup reflects live session sync counts and signed-out suno.com tab reports actionable message');
 
     assert.deepEqual(errors, []);

@@ -159,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v14';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v15';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -258,7 +258,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell', 'zur-shell-v21', 'AIU-DECK-SHELL-v3', 'xaiu-deck-shell-v1'],
       delete: key => removed.push(key)
     }
   };
@@ -269,8 +269,142 @@ test('every installed shell path exists and activation only removes obsolete hos
     await work;
   }
   assert.ok(installed.includes('./assets/castle-ice.webp'));
-  for (const path of installed) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
-  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13']);
+  // fs.existsSync precache guard: one missing file would fail cache.addAll and the whole install.
+  assert.ok(installed.length >= 17);
+  for (const path of installed) {
+    assert.match(path, /^\.\/[^?#]+$/, 'relative shell path: ' + path);
+    assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
+  }
+  assert.equal(new Set(installed).size, installed.length, 'no duplicate shell paths');
+  // Strict aiu-deck-shell-* eviction: every older deck shell goes, v15 and every other cache stay.
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14']);
+});
+
+test('v6.1.2: sw v15 serves request.mode === "navigate" network-first (revalidated) with cache fallback', async () => {
+  const { runInNewContext } = await import('node:vm');
+  assert.match(sw, /if \(request\.mode === 'navigate'\) \{/);
+  assert.match(sw, /cache: 'no-cache'/);
+
+  const ROOT = 'https://example.test/aiu-dj-player/';
+  function boot(fetchImpl) {
+    const handlers = {};
+    const store = new Map();
+    const puts = [];
+    const fetched = [];
+    const cache = {
+      addAll: async () => {},
+      put: async (key, res) => { const k = typeof key === 'string' ? key : key.url; puts.push(k); store.set(k, res); },
+      match: async (key) => store.get(typeof key === 'string' ? key : key.url)
+    };
+    class FakeRequest {
+      constructor(input, init) {
+        this.url = typeof input === 'string' ? input : input.url;
+        this.method = (input && input.method) || 'GET';
+        this.mode = init ? 'same-origin' : ((input && input.mode) || 'cors'); // a re-issued navigation becomes same-origin
+        this.cache = (init && init.cache) || (input && input.cache) || 'default';
+      }
+    }
+    const context = {
+      self: {
+        location: { href: ROOT + 'sw.js', origin: 'https://example.test' },
+        addEventListener: (name, fn) => { handlers[name] = fn; },
+        skipWaiting() {},
+        clients: { claim() {} }
+      },
+      caches: { open: async () => cache, keys: async () => [], delete: async () => true },
+      fetch: (req) => { fetched.push(req); return fetchImpl(req); },
+      Request: FakeRequest,
+      Response: class { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.ok = this.status < 400; } },
+      URL
+    };
+    runInNewContext(sw, context);
+    const visit = async (url, mode) => {
+      let answer;
+      handlers.fetch({ request: { url, method: 'GET', mode: mode || 'navigate', cache: 'default' }, respondWith: (p) => { answer = p; } });
+      return { handled: answer !== undefined, response: await answer };
+    };
+    return { visit, store, puts, fetched };
+  }
+  const page = (tag) => ({ ok: true, status: 200, type: 'basic', redirected: false, tag, clone() { return { tag, cloned: true }; } });
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  // Online: the network answer wins even though an older copy is cached, and it refreshes the cached shell.
+  const online = boot(async () => page('fresh'));
+  online.store.set('./index.html', { tag: 'stale-v12' });
+  const nav = await online.visit(ROOT);
+  assert.equal(nav.handled, true);
+  assert.equal(nav.response.tag, 'fresh', 'a reload runs the deployed deck, never the stale cached build');
+  assert.equal(online.fetched[0].cache, 'no-cache', 'navigation is revalidated past the HTTP cache');
+  await tick();
+  assert.deepEqual(online.puts, ['./index.html']);
+  assert.equal(online.store.get('./index.html').tag, 'fresh');
+
+  await online.visit(ROOT + 'index.html?x=1');
+  await online.visit(ROOT + 'stage.html');
+  await online.visit(ROOT + 'playlist.html');
+  await tick();
+  assert.deepEqual(online.puts, ['./index.html', './index.html', './stage.html', './playlist.html']);
+
+  // A 200 for any other path under the folder never overwrites the cached deck.
+  const before = online.puts.length;
+  await online.visit(ROOT + '__seed');
+  await online.visit(ROOT + 'tools/suno-playlist-bridge/popup.html');
+  await tick();
+  assert.equal(online.puts.length, before);
+
+  // Not a 200 / redirected: passed through, not cached.
+  const redirect = boot(async () => ({ ok: false, status: 0, type: 'opaqueredirect', redirected: false, clone() { return {}; } }));
+  assert.equal((await redirect.visit(ROOT)).response.type, 'opaqueredirect');
+  await tick();
+  assert.deepEqual(redirect.puts, []);
+
+  // Offline: cache fallback, per page.
+  const offline = boot(async () => { throw new TypeError('Failed to fetch'); });
+  offline.store.set('./index.html', { tag: 'cached-deck' });
+  offline.store.set('./stage.html', { tag: 'cached-stage' });
+  assert.equal((await offline.visit(ROOT)).response.tag, 'cached-deck');
+  assert.equal((await offline.visit(ROOT + 'stage.html')).response.tag, 'cached-stage');
+  assert.equal((await offline.visit(ROOT + 'unknown/')).response.tag, 'cached-deck');
+  const cold = boot(async () => { throw new TypeError('Failed to fetch'); });
+  assert.equal((await cold.visit(ROOT)).response.status, 504);
+
+  // Worker / cross-origin requests are still never handled by the shell.
+  assert.equal((await online.visit('https://aiu-dj-worker.example.workers.dev/queue', 'cors')).handled, false);
+  assert.equal((await online.visit(ROOT + 'queue', 'cors')).handled, false);
+});
+
+test('v6.1.2: Unpublished Vault Shield toggle (default ON), v15 tagging, send lock and synchronous copy clicks', () => {
+  const page = outsideCompiledCss(indexHtml);
+  assert.equal(indexHtml.split('id="btnPublicOnlySuno"').length, 2, 'unique id=btnPublicOnlySuno');
+  assert.match(page, /id="btnPublicOnlySuno"[^>]*aria-pressed="true"[^>]*data-state="on"[^>]*>Vault Shield: ON<\/button>/);
+  assert.match(indexHtml, /publicOnlySuno: 'aiu_suno_public_only_v1'/);
+  assert.match(indexHtml, /let publicOnlySuno = true;/);
+  assert.match(indexHtml, /publicOnlySuno = parseAutoPlaylistPlayedSetting\(lsGet\(SETTINGS\.publicOnlySuno\)\);/);
+  assert.match(indexHtml, /publicOnly: publicOnlySuno,/);
+  // v15 calls are tagged twice: schemaVersion 15 in the message and dataset.partyPlaylistVersion on <html>.
+  assert.match(indexHtml, /const SUNO_BRIDGE_SCHEMA = 15;/);
+  assert.match(indexHtml, /document\.documentElement\.dataset\.partyPlaylistVersion = 'v15';/);
+  assert.match(indexHtml, /type: 'AIU_EXPORT_SUNO_PLAYLIST',\s*schemaVersion: SUNO_BRIDGE_SCHEMA,/);
+  assert.match(indexHtml, /type: 'AIU_CLEAR_SUNO_PLAYLIST',\s*schemaVersion: SUNO_BRIDGE_SCHEMA,/);
+  assert.match(indexHtml, /if \(d\.schemaVersion !== SUNO_BRIDGE_SCHEMA\) return;/);
+  // #btnSendSunoPlaylist locks and reads 'Syncing X/Y...' while a sync is in flight.
+  assert.match(indexHtml, /btn\.textContent = 'Syncing ' \+ done \+ '\/' \+ total \+ '\.\.\.';/);
+  assert.match(indexHtml, /function setSunoSendLock\(done, total\) \{[\s\S]*?btn\.disabled = true;/);
+  // Copy clicks write synchronously: no promise-based copy helper, no await before a clipboard write.
+  assert.doesNotMatch(indexHtml, /function copyText\(|function fallbackCopy\(|await copyText|copyText\(/);
+  assert.doesNotMatch(indexHtml, /await navigator\.clipboard/);
+  assert.equal(indexHtml.match(/navigator\.clipboard\.writeText\(/g).length, 1, 'one clipboard write site: copyTextSyncBranch');
+  for (const fn of ['copyPartySunoUrls', 'copyPartyFullSetlist', 'copySunoPlaylistLink', 'copyNowPlayingChatLink', 'exportPlayedSetlist']) {
+    assert.match(indexHtml, new RegExp('function ' + fn + '\\(\\) \\{[\\s\\S]*?copyTextSyncBranch\\('), fn);
+  }
+  for (const id of ['v6CopyLink', 'v6CopyUrls', 'btnCopyList', 'btnCopyPlaybackStatus']) {
+    const at = indexHtml.lastIndexOf("'" + id + "')");
+    assert.ok(at > -1, id);
+    assert.match(indexHtml.slice(at, at + 700), /copyTextSyncBranch\(/, id + ' copies synchronously in its click');
+  }
+  const playlistJs = readFileSync(new URL('../playlist.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(playlistJs, /await navigator\.clipboard/);
+  assert.doesNotMatch(page, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
 });
 
 test('Studio keeps exactly one of each persistent player and a multiline playlist input', () => {

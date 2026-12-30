@@ -61,14 +61,20 @@ async function poll() {
   }
 }
 
-$('copyUrls').onclick = async () => {
+// The clipboard write is issued synchronously inside the click; only the status text waits for it.
+$('copyUrls').onclick = () => {
   const links = [...new Set(saved.map(B.songLink).filter(s => s.startsWith('https://suno.com/')))];
+  let write;
   try {
-    await navigator.clipboard.writeText(links.join('\n'));
-    $('playlistStatus').textContent = 'Copied ' + links.length + ' Suno links';
+    write = navigator.clipboard.writeText(links.join('\n'));
   } catch {
     $('playlistStatus').textContent = 'Clipboard unavailable';
+    return;
   }
+  write.then(
+    () => { $('playlistStatus').textContent = 'Copied ' + links.length + ' Suno links'; },
+    () => { $('playlistStatus').textContent = 'Clipboard unavailable'; }
+  );
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 poll();
