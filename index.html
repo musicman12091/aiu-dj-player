@@ -332,10 +332,15 @@
       border-color: #ED6B83;
     }
     .hw-btn-crimson:hover:not(:disabled) { background-color: var(--crimson-hover); }
-    .hw-btn-gold, #btnPauseResume, .host-drop-btn, #syncChip, #countQueued, #countPartyPlaylist {
+    .hw-btn-gold, #btnPauseResume, .host-drop-btn, #syncChip, #countQueued, #countPartyPlaylist, #sunoBridgeBadge {
       background-color: var(--indigo);
       color: var(--text);
       border: 1px solid var(--indigo-edge);
+    }
+    #sunoBridgeBadge.is-ready {
+      background-color: #143526;
+      color: #ECFDF5;
+      border-color: #34D399;
     }
     #partyPlaylistSection { background-image: linear-gradient(120deg, #9E142B1A, #6246AD20 62%, transparent); }
     .hw-btn-gold:hover:not(:disabled), #btnPauseResume:hover:not(:disabled),
@@ -808,11 +813,31 @@
       </svg>
 
       <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
-        <div class="flex items-center gap-2 min-w-0">
+        <div class="flex items-center gap-2 min-w-0 flex-wrap">
           <h2 class="text-xs sm:text-sm font-bold text-white uppercase tracking-wide truncate">Party Playlist Maker</h2>
           <span id="countPartyPlaylist" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-mono font-bold">0</span>
+          <span id="sunoBridgeBadge" class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase">Bridge: Standby</span>
         </div>
-        <button id="btnAutoPlaylistPlayed" type="button" aria-pressed="true" data-state="on" title="Auto-Add on Played is ON — playable tracks auto-append when they transition to Played" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">Auto-Add Played: ON</button>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="btnAutoPlaylistPlayed" type="button" aria-pressed="true" data-state="on" title="Auto-Add on Played is ON — playable tracks auto-append when they transition to Played" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">Auto-Add Played: ON</button>
+          <button id="btnAutoSyncSuno" type="button" aria-pressed="true" data-state="on" title="Auto-Sync Suno is ON — newly added Suno tracks push to your suno.com playlist automatically when Suno Bridge is connected" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">Auto-Sync Suno: ON</button>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-1.5 pb-2 border-b border-slate-800">
+        <input
+          id="inputTargetSunoPlaylist"
+          type="text"
+          inputmode="url"
+          placeholder="Target suno.com/playlist/<uuid> (blank = auto-create dated AIU playlist)"
+          aria-label="Target Suno playlist URL or UUID"
+          class="theme-field text-xs"
+        >
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="btnCopySunoPlaylistLink" type="button" disabled data-last-copied="" class="hw-btn hw-btn-gold text-[11px] uppercase px-2.5">Copy Suno Playlist Link</button>
+          <button id="btnOpenSunoPlaylist" type="button" disabled class="hw-btn hw-btn-obsidian text-[11px] uppercase px-2.5">Open Suno Playlist ↗</button>
+        </div>
+        <p id="sunoSyncStatus" class="text-[11px] text-slate-300 leading-snug break-words" role="status" aria-live="polite">Leave target blank to auto-create a dated AIU playlist on first sync, or paste an existing suno.com/playlist/&lt;uuid&gt;.</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
@@ -876,6 +901,7 @@
 
       const STORAGE_KEY = 'aiu_a57_dj_deck_v2';
       const PARTY_PLAYLIST_KEY = 'aiu_party_playlist_v1';
+      const SUNO_SYNC_KEY = 'aiu_suno_sync_v1';
       const CACHE_KEY = 'aiu_resolve_cache_v2';
       const OLD_CACHE_KEYS = ['aiu_resolve_cache_v1'];
       const SETTINGS = {
@@ -887,6 +913,7 @@
         autoNext: 'aiu_auto_next_v2',
         stageVideo: 'aiu_stage_video',
         autoPlaylistPlayed: 'aiu_auto_playlist_played_v1',
+        autoSyncSuno: 'aiu_suno_autosync_v1',
         syncMeta: 'aiu_sync_meta',
         writes: 'aiu_kv_writes'
       };
@@ -895,6 +922,7 @@
       const RESET_KEYS = [
         STORAGE_KEY,                 // current local deck state
         PARTY_PLAYLIST_KEY,          // live-DJ party playlist maker state
+        SUNO_SYNC_KEY,               // target Suno playlist & per-playlist synced clip ledger
         'aiu_a57_dj_spike_state_v1', // N-1 legacy deck state
         'aiu_suno_playback_deck',    // N-1 legacy deck state
         'aiu_guest_requests',        // N-1 legacy key
@@ -984,6 +1012,23 @@
       let stageVideo = true; // Muted YouTube video mirror on Viewer Stage (default ON).
       let partyPlaylist = []; // Persistent Live-DJ Party Playlist (never seeded from historical Played backlog).
       let autoPlaylistPlayed = true; // Auto-Add on Played (default ON).
+      let autoSyncSuno = true; // Auto-Sync newly added Suno tracks to suno.com playlist (default ON).
+      let sunoSyncState = {
+        playlistId: '',
+        playlistName: '',
+        rawInput: '',
+        syncedByPlaylist: {}
+      };
+      const sunoBridgeRuntime = {
+        ready: false,
+        sunoTabOpen: false,
+        signedIn: false,
+        inFlight: false,
+        activeRequestId: '',
+        pendingMode: '',
+        safetyTimer: null,
+        lastError: ''
+      };
       const activeObjectUrls = new Set();
 
       // Queue sync
@@ -1050,6 +1095,17 @@
         btn.title = autoPlaylistPlayed
           ? 'Auto-Add on Played is ON — playable tracks auto-append when they transition to Played'
           : 'Auto-Add on Played is OFF — click to auto-append tracks when they transition to Played';
+      }
+
+      function syncAutoSyncSunoToggle() {
+        const btn = document.getElementById('btnAutoSyncSuno');
+        if (!btn) return;
+        btn.textContent = 'Auto-Sync Suno: ' + (autoSyncSuno ? 'ON' : 'OFF');
+        btn.setAttribute('aria-pressed', autoSyncSuno ? 'true' : 'false');
+        btn.dataset.state = autoSyncSuno ? 'on' : 'off';
+        btn.title = autoSyncSuno
+          ? 'Auto-Sync Suno is ON — newly added Suno tracks push to your suno.com playlist automatically when Suno Bridge is connected'
+          : 'Auto-Sync Suno is OFF — click Send to Suno Playlist when you want to push tracks';
       }
 
       function ensureWorkerDefault() {
@@ -1523,6 +1579,9 @@
         syncStageVideoToggle();
         autoPlaylistPlayed = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.autoPlaylistPlayed));
         syncAutoPlaylistPlayedToggle();
+        autoSyncSuno = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.autoSyncSuno));
+        syncAutoSyncSunoToggle();
+        loadSunoSyncState();
         loadPartyPlaylist();
         try {
           const meta = JSON.parse(lsGet(SETTINGS.syncMeta) || '{}');
@@ -4170,9 +4229,14 @@
           return true;
         }
         let changed = false;
+        let resolvedNewClipId = false;
         if (cur.key !== next.key) { cur.key = next.key; changed = true; }
         if (cur.songUuid !== next.songUuid) { cur.songUuid = next.songUuid; changed = true; }
-        if (cur.clipId !== next.clipId) { cur.clipId = next.clipId; changed = true; }
+        if (cur.clipId !== next.clipId) {
+          if (!cur.clipId && next.clipId) resolvedNewClipId = true;
+          cur.clipId = next.clipId;
+          changed = true;
+        }
         if (cur.url !== next.url) { cur.url = cur.originalUrl = cur.canonicalUrl = next.url; changed = true; }
         if (next.title && cur.title !== next.title && !/^Suno (?:track|link|song) · |^YouTube · /.test(next.title)) {
           cur.title = next.title;
@@ -4193,6 +4257,7 @@
         if (changed) {
           savePartyPlaylist();
           renderPartyPlaylist();
+          if (resolvedNewClipId) maybeAutoSyncSuno('resolved');
         }
         return changed;
       }
@@ -4211,6 +4276,9 @@
         if (!opts.deferSave) {
           savePartyPlaylist();
           renderPartyPlaylist();
+          if (!opts.skipAutoSync && entry.clipId) {
+            maybeAutoSyncSuno('played');
+          }
         }
         return { added: true, reason: 'added', entry: entry };
       }
@@ -4238,8 +4306,10 @@
           const btn = document.getElementById('btnCaptureStableQueue');
           flashCopiedGold(btn, 'CAPTURED +' + added + ' ✓');
           showToast('Captured ' + added + ' track(s) into Party Playlist' + (skippedDup ? ' (' + skippedDup + ' already in playlist)' : ''), 'info');
+          maybeAutoSyncSuno('capture');
         } else if (skippedDup > 0) {
           showToast('All ' + skippedDup + ' playable queue track(s) are already in Party Playlist', 'info');
+          maybeAutoSyncSuno('capture');
         } else {
           showToast('No playable tracks in queue to capture', 'warn');
         }
@@ -4264,24 +4334,35 @@
       }
 
       function clearPartyPlaylist() {
-        if (!partyPlaylist.length) {
+        const hadTracks = partyPlaylist.length > 0;
+        const hadTarget = !!(sunoSyncState.playlistId || sunoSyncState.rawInput);
+        if (!hadTracks && !hadTarget) {
           lsSet(PARTY_PLAYLIST_KEY, null);
+          lsSet(SUNO_SYNC_KEY, null);
           syncExportSetlistButton();
           renderPartyPlaylist();
           showToast('Party Playlist is already empty', 'info');
           return;
         }
         const removed = partyPlaylist.slice();
+        const prevSyncSnapshot = JSON.parse(JSON.stringify(sunoSyncState));
         partyPlaylist = [];
+        sunoSyncState = { playlistId: '', playlistName: '', rawInput: '', syncedByPlaylist: {} };
+        const inp = document.getElementById('inputTargetSunoPlaylist');
+        if (inp) inp.value = '';
+        saveSunoSyncState();
         savePartyPlaylist();
         renderPartyPlaylist();
-        setStatus('Cleared Party Playlist (' + removed.length + ' track(s))', 'info');
-        offerUndo('Cleared Party Playlist (' + removed.length + ' track(s))', function () {
+        setStatus('Started new / cleared Party Playlist' + (removed.length ? ' (' + removed.length + ' track(s))' : ''), 'info');
+        offerUndo('Cleared Party Playlist' + (removed.length ? ' (' + removed.length + ' track(s))' : ''), function () {
           removed.forEach(function (item) {
             if (!partyPlaylist.some(function (e) { return e && e.key === item.key; })) {
               partyPlaylist.push(item);
             }
           });
+          sunoSyncState = prevSyncSnapshot;
+          if (inp) inp.value = sunoSyncState.rawInput || (sunoSyncState.playlistId ? 'https://suno.com/playlist/' + sunoSyncState.playlistId : '');
+          saveSunoSyncState();
           savePartyPlaylist();
           renderPartyPlaylist();
           setStatus('Restored Party Playlist (' + partyPlaylist.length + ' track(s))', 'info');
@@ -4331,11 +4412,373 @@
         setStatus('Copied Full Setlist (' + partyPlaylist.length + ' track(s))', 'info');
       }
 
+      // ---------- Live Suno.com Playlist Sync (AIU-Suno-Bridge handshake + per-playlistId dedup) ----------
+
+      function parseTargetSunoPlaylistId(raw) {
+        if (typeof raw !== 'string') return '';
+        const s = raw.trim();
+        if (!s) return '';
+        if (UUID_RE_FULL.test(s)) return s.toLowerCase();
+        const m = /^(?:https?:\/\/)?(?:(?:www|app)\.)?suno\.(?:com|ai)\/playlist\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?(?:[?#].*)?$/i.exec(s);
+        return m ? m[1].toLowerCase() : '';
+      }
+
+      function datedSunoPlaylistTitle() {
+        const d = new Date();
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        return 'AI: UNDERGROUND — Live Set (' + yyyy + '-' + mm + '-' + dd + ')';
+      }
+
+      function isSunoBridgeConnected() {
+        return document.documentElement.dataset.aiuSunoBridge === 'ready' || sunoBridgeRuntime.ready;
+      }
+
+      function saveSunoSyncState() {
+        const hasData = !!(sunoSyncState.playlistId || sunoSyncState.rawInput || Object.keys(sunoSyncState.syncedByPlaylist || {}).length);
+        lsSet(SUNO_SYNC_KEY, hasData ? JSON.stringify(sunoSyncState) : null);
+      }
+
+      function loadSunoSyncState() {
+        sunoSyncState = { playlistId: '', playlistName: '', rawInput: '', syncedByPlaylist: {} };
+        try {
+          const raw = lsGet(SUNO_SYNC_KEY);
+          if (!raw) return;
+          const p = JSON.parse(raw);
+          if (!p || typeof p !== 'object') return;
+          const pid = parseTargetSunoPlaylistId(p.playlistId || p.rawInput || '');
+          sunoSyncState.playlistId = pid;
+          sunoSyncState.playlistName = typeof p.playlistName === 'string' ? p.playlistName.slice(0, 120) : '';
+          sunoSyncState.rawInput = pid ? 'https://suno.com/playlist/' + pid : '';
+          const map = {};
+          if (p.syncedByPlaylist && typeof p.syncedByPlaylist === 'object') {
+            Object.keys(p.syncedByPlaylist).forEach(function (k) {
+              const cleanPid = parseTargetSunoPlaylistId(k);
+              if (!cleanPid || !Array.isArray(p.syncedByPlaylist[k])) return;
+              map[cleanPid] = p.syncedByPlaylist[k]
+                .filter(function (id) { return typeof id === 'string' && UUID_RE_FULL.test(id); })
+                .map(function (id) { return id.toLowerCase(); });
+            });
+          }
+          sunoSyncState.syncedByPlaylist = map;
+        } catch (err) {
+          sunoSyncState = { playlistId: '', playlistName: '', rawInput: '', syncedByPlaylist: {} };
+        }
+      }
+
+      function isClipSyncedToPlaylist(clipId, playlistId) {
+        if (!clipId || !playlistId) return false;
+        const list = sunoSyncState.syncedByPlaylist && sunoSyncState.syncedByPlaylist[playlistId];
+        return Array.isArray(list) && list.indexOf(clipId.toLowerCase()) !== -1;
+      }
+
+      function markClipsSyncedToPlaylist(playlistId, clipIds) {
+        const pid = parseTargetSunoPlaylistId(playlistId);
+        if (!pid || !Array.isArray(clipIds)) return;
+        if (!sunoSyncState.syncedByPlaylist || typeof sunoSyncState.syncedByPlaylist !== 'object') {
+          sunoSyncState.syncedByPlaylist = {};
+        }
+        const existing = Array.isArray(sunoSyncState.syncedByPlaylist[pid]) ? sunoSyncState.syncedByPlaylist[pid] : [];
+        const seen = Object.create(null);
+        const merged = [];
+        existing.concat(clipIds).forEach(function (raw) {
+          const id = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+          if (!UUID_RE_FULL.test(id) || seen[id]) return;
+          seen[id] = true;
+          merged.push(id);
+        });
+        sunoSyncState.syncedByPlaylist[pid] = merged;
+      }
+
+      function unsyncedSunoClipIds(allClipIds, playlistId) {
+        const list = Array.isArray(allClipIds) ? allClipIds : [];
+        if (!playlistId) return list.slice();
+        return list.filter(function (id) { return !isClipSyncedToPlaylist(id, playlistId); });
+      }
+
+      function currentSunoPlaylistLink() {
+        return sunoSyncState.playlistId ? 'https://suno.com/playlist/' + sunoSyncState.playlistId : '';
+      }
+
+      function applyTargetSunoPlaylistInput(rawValue, quiet) {
+        const trimmed = String(rawValue || '').trim();
+        sunoSyncState.rawInput = trimmed;
+        if (!trimmed) {
+          sunoSyncState.playlistId = '';
+          sunoSyncState.playlistName = '';
+          saveSunoSyncState();
+          renderSunoSyncControls();
+          renderPartyPlaylist();
+          if (!quiet) setStatus('Target Suno playlist cleared — next sync will auto-create a dated AIU playlist', 'info');
+          return { valid: true, playlistId: '' };
+        }
+        const pid = parseTargetSunoPlaylistId(trimmed);
+        if (!pid) {
+          renderSunoSyncControls('Enter a valid suno.com/playlist/<uuid> URL or UUID, or leave blank to auto-create.');
+          if (!quiet) showToast('Invalid Suno playlist link — paste suno.com/playlist/<uuid> or leave blank', 'warn');
+          return { valid: false, playlistId: '' };
+        }
+        const changed = sunoSyncState.playlistId !== pid;
+        sunoSyncState.playlistId = pid;
+        if (changed) sunoSyncState.playlistName = '';
+        sunoSyncState.rawInput = 'https://suno.com/playlist/' + pid;
+        const inp = document.getElementById('inputTargetSunoPlaylist');
+        if (inp && document.activeElement !== inp) inp.value = sunoSyncState.rawInput;
+        saveSunoSyncState();
+        renderSunoSyncControls();
+        renderPartyPlaylist();
+        if (!quiet) setStatus('Target Suno playlist set: ' + sunoSyncState.rawInput, 'info');
+        return { valid: true, playlistId: pid };
+      }
+
+      function copySunoPlaylistLink() {
+        const btn = document.getElementById('btnCopySunoPlaylistLink');
+        const link = currentSunoPlaylistLink();
+        if (!link) {
+          showToast('No Suno playlist link yet — sync tracks or paste a playlist link first', 'warn');
+          return;
+        }
+        if (btn) btn.dataset.lastCopied = link;
+        copyTextSyncBranch(link);
+        flashCopiedGold(btn, 'COPIED ✓');
+        setStatus('Copied Suno Playlist Link: ' + link, 'info');
+      }
+
+      function openSunoPlaylistLink() {
+        const link = currentSunoPlaylistLink();
+        if (!link) {
+          showToast('No Suno playlist link yet', 'warn');
+          return;
+        }
+        window.open(link, '_blank', 'noopener,noreferrer');
+      }
+
+      function renderSunoSyncControls(overrideMsg) {
+        syncAutoSyncSunoToggle();
+        const badge = document.getElementById('sunoBridgeBadge');
+        const bridgeOn = isSunoBridgeConnected();
+        if (badge) {
+          if (bridgeOn && sunoBridgeRuntime.sunoTabOpen && sunoBridgeRuntime.signedIn) {
+            badge.textContent = 'Bridge: Suno Ready';
+            badge.classList.add('is-ready');
+          } else if (bridgeOn) {
+            badge.textContent = 'Bridge: Connected';
+            badge.classList.add('is-ready');
+          } else {
+            badge.textContent = 'Bridge: Standby';
+            badge.classList.remove('is-ready');
+          }
+        }
+        const inp = document.getElementById('inputTargetSunoPlaylist');
+        if (inp && document.activeElement !== inp) {
+          const desired = sunoSyncState.playlistId
+            ? 'https://suno.com/playlist/' + sunoSyncState.playlistId
+            : (sunoSyncState.rawInput || '');
+          if (inp.value !== desired) inp.value = desired;
+        }
+        const hasLink = !!sunoSyncState.playlistId;
+        const copyBtn = document.getElementById('btnCopySunoPlaylistLink');
+        const openBtn = document.getElementById('btnOpenSunoPlaylist');
+        if (copyBtn) copyBtn.disabled = !hasLink;
+        if (openBtn) openBtn.disabled = !hasLink;
+
+        const statusEl = document.getElementById('sunoSyncStatus');
+        if (!statusEl) return;
+        if (overrideMsg) {
+          statusEl.textContent = overrideMsg;
+          return;
+        }
+        if (sunoBridgeRuntime.inFlight) {
+          statusEl.textContent = 'Syncing tracks to suno.com playlist…';
+          return;
+        }
+        if (sunoBridgeRuntime.lastError) {
+          statusEl.textContent = sunoBridgeRuntime.lastError;
+          return;
+        }
+        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist);
+        const totalSuno = payload.sunoClipIds.length;
+        if (hasLink) {
+          const pending = unsyncedSunoClipIds(payload.sunoClipIds, sunoSyncState.playlistId).length;
+          const syncedCount = totalSuno - pending;
+          const label = sunoSyncState.playlistName || ('suno.com/playlist/' + sunoSyncState.playlistId.slice(0, 8) + '…');
+          statusEl.textContent = (bridgeOn ? 'Bridge ready · ' : '') +
+            'Target: ' + label + ' · ' + syncedCount + '/' + totalSuno + ' Suno track(s) synced' +
+            (pending > 0 ? ' (' + pending + ' pending)' : '');
+        } else if (bridgeOn) {
+          statusEl.textContent = 'Suno Bridge connected · Blank target will auto-create "' + datedSunoPlaylistTitle() + '" on first sync.';
+        } else {
+          statusEl.textContent = 'Leave target blank to auto-create a dated AIU playlist on first sync, or paste an existing suno.com/playlist/<uuid>.';
+        }
+      }
+
+      function maybeAutoSyncSuno(trigger) {
+        if (!autoSyncSuno) return false;
+        if (!isSunoBridgeConnected()) return false;
+        const inp = document.getElementById('inputTargetSunoPlaylist');
+        const rawTarget = inp ? inp.value.trim() : sunoSyncState.rawInput;
+        if (rawTarget && !parseTargetSunoPlaylistId(rawTarget)) return false;
+        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist, { showTitle: datedSunoPlaylistTitle() });
+        if (!payload.sunoClipIds.length) return false;
+        const targetId = rawTarget ? parseTargetSunoPlaylistId(rawTarget) : sunoSyncState.playlistId;
+        const pending = unsyncedSunoClipIds(payload.sunoClipIds, targetId);
+        if (!pending.length) return false;
+        return dispatchSunoPlaylistSync('auto');
+      }
+
+      function dispatchSunoPlaylistSync(mode) {
+        const inp = document.getElementById('inputTargetSunoPlaylist');
+        const rawTarget = inp ? inp.value.trim() : (sunoSyncState.rawInput || '');
+        let targetId = '';
+        if (rawTarget) {
+          targetId = parseTargetSunoPlaylistId(rawTarget);
+          if (!targetId) {
+            renderSunoSyncControls('Invalid target Suno playlist URL or UUID.');
+            if (mode === 'manual') showToast('Paste a valid suno.com/playlist/<uuid> link or clear it to auto-create', 'error');
+            return false;
+          }
+          if (sunoSyncState.playlistId !== targetId) {
+            sunoSyncState.playlistId = targetId;
+            sunoSyncState.rawInput = 'https://suno.com/playlist/' + targetId;
+            saveSunoSyncState();
+          }
+        } else {
+          targetId = sunoSyncState.playlistId || '';
+        }
+
+        const showTitle = datedSunoPlaylistTitle();
+        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist, { showTitle: showTitle });
+        if (!payload.sunoClipIds.length) {
+          if (mode === 'manual') showToast('No played Suno tracks to export yet', 'warn');
+          return false;
+        }
+
+        const toPush = unsyncedSunoClipIds(payload.sunoClipIds, targetId);
+        if (targetId && !toPush.length) {
+          renderSunoSyncControls();
+          if (mode === 'manual') {
+            showToast('All ' + payload.sunoClipIds.length + ' Suno track(s) already synced to Suno playlist', 'info');
+          }
+          return false;
+        }
+
+        if (sunoBridgeRuntime.inFlight) {
+          sunoBridgeRuntime.pendingMode = mode === 'manual' ? 'manual' : (sunoBridgeRuntime.pendingMode || 'auto');
+          return true;
+        }
+
+        const now = Date.now();
+        const requestId = 'suno_' + now + '_' + Math.random().toString(36).slice(2, 8);
+        sunoBridgeRuntime.inFlight = true;
+        sunoBridgeRuntime.activeRequestId = requestId;
+        sunoBridgeRuntime.lastError = '';
+        const btn = document.getElementById('btnSendSunoPlaylist');
+        if (btn) btn.disabled = true;
+        clearTimeout(sunoBridgeRuntime.safetyTimer);
+        sunoBridgeRuntime.safetyTimer = setTimeout(function () {
+          if (sunoBridgeRuntime.activeRequestId === requestId) {
+            sunoBridgeRuntime.inFlight = false;
+            sunoBridgeRuntime.activeRequestId = '';
+            if (btn) btn.disabled = false;
+            renderSunoSyncControls();
+          }
+        }, 15000);
+
+        renderSunoSyncControls();
+        window.postMessage({
+          type: 'AIU_EXPORT_SUNO_PLAYLIST',
+          requestId: requestId,
+          showTitle: payload.showTitle,
+          playlistId: targetId || null,
+          sunoClipIds: toPush,
+          allSunoClipIds: payload.sunoClipIds,
+          tracks: payload.tracks,
+          mode: mode
+        }, window.location.origin);
+
+        if (mode === 'manual') {
+          showToast('Syncing ' + toPush.length + ' Suno track(s) to suno.com…', 'info');
+        }
+        return true;
+      }
+
+      function onSunoBridgeWindowMessage(e) {
+        if (e.source !== window || e.origin !== location.origin) return;
+        const d = e.data;
+        if (!d || typeof d !== 'object' || typeof d.type !== 'string') return;
+
+        if (d.type === 'AIU_SUNO_BRIDGE_READY' || d.type === 'AIU_SUNO_BRIDGE_STATUS') {
+          const wasReady = sunoBridgeRuntime.ready;
+          sunoBridgeRuntime.ready = true;
+          document.documentElement.dataset.aiuSunoBridge = 'ready';
+          if (typeof d.sunoTabOpen === 'boolean') sunoBridgeRuntime.sunoTabOpen = d.sunoTabOpen;
+          if (typeof d.signedIn === 'boolean') sunoBridgeRuntime.signedIn = d.signedIn;
+          const btn = document.getElementById('btnSendSunoPlaylist');
+          if (btn && !sunoBridgeRuntime.inFlight) btn.disabled = false;
+          renderSunoSyncControls();
+          if (!wasReady && partyPlaylist.length > 0 && autoSyncSuno) {
+            // Do not auto-fire before user interaction on cold boot unless bridge dynamically attached mid-session
+          }
+          return;
+        }
+
+        if (d.type === 'AIU_SUNO_PLAYLIST_RESULT') {
+          clearTimeout(sunoBridgeRuntime.safetyTimer);
+          sunoBridgeRuntime.inFlight = false;
+          sunoBridgeRuntime.activeRequestId = '';
+          const btn = document.getElementById('btnSendSunoPlaylist');
+          if (btn) btn.disabled = false;
+
+          const returnedPid = parseTargetSunoPlaylistId(d.playlistId || '');
+          if (returnedPid) {
+            sunoSyncState.playlistId = returnedPid;
+            sunoSyncState.rawInput = 'https://suno.com/playlist/' + returnedPid;
+            if (typeof d.playlistName === 'string' && d.playlistName.trim()) {
+              sunoSyncState.playlistName = d.playlistName.trim();
+            }
+          }
+
+          if (d.ok && returnedPid) {
+            sunoBridgeRuntime.lastError = '';
+            const confirmedClips = []
+              .concat(Array.isArray(d.addedClipIds) ? d.addedClipIds : [])
+              .concat(Array.isArray(d.skippedClipIds) ? d.skippedClipIds : []);
+            markClipsSyncedToPlaylist(returnedPid, confirmedClips);
+            saveSunoSyncState();
+            renderPartyPlaylist();
+            renderSunoSyncControls();
+            flashCopiedGold(btn, 'SYNCED ✓');
+            const addedCount = Array.isArray(d.addedClipIds) ? d.addedClipIds.length : 0;
+            const skippedCount = Array.isArray(d.skippedClipIds) ? d.skippedClipIds.length : 0;
+            const msg = d.created
+              ? 'Created Suno playlist "' + (sunoSyncState.playlistName || returnedPid.slice(0, 8)) + '" & added ' + addedCount + ' track(s)'
+              : addedCount > 0
+              ? 'Synced +' + addedCount + ' Suno track(s) to playlist' + (skippedCount ? ' (' + skippedCount + ' already present)' : '')
+              : 'Suno playlist already has all ' + skippedCount + ' track(s)';
+            showToast(msg, 'info');
+            const followUp = sunoBridgeRuntime.pendingMode;
+            sunoBridgeRuntime.pendingMode = '';
+            if (followUp) {
+              dispatchSunoPlaylistSync(followUp);
+            }
+          } else {
+            saveSunoSyncState();
+            sunoBridgeRuntime.pendingMode = '';
+            const errMsg = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : 'Suno playlist sync failed';
+            sunoBridgeRuntime.lastError = errMsg;
+            renderSunoSyncControls();
+            showToast(errMsg, 'warn');
+          }
+        }
+      }
+
       function renderPartyPlaylist() {
         const countEl = document.getElementById('countPartyPlaylist');
         if (countEl) countEl.textContent = String(partyPlaylist.length);
         syncAutoPlaylistPlayedToggle();
         syncExportSetlistButton();
+        renderSunoSyncControls();
         const container = document.getElementById('partyPlaylistContainer');
         if (!container) return;
         container.innerHTML = '';
@@ -4347,6 +4790,7 @@
           return;
         }
         const BTN = 'px-2.5 rounded-lg text-[11px] font-bold transition ';
+        const activePid = sunoSyncState.playlistId;
         partyPlaylist.forEach(function (entry, idx) {
           const row = document.createElement('div');
           row.className = 'party-playlist-row rounded-xl bg-slate-950 border border-slate-800 p-2 flex items-center justify-between gap-2';
@@ -4354,6 +4798,9 @@
           const ttype = entry.trackType || 'suno';
           const typeTag = ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : '';
           const badge = '<span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30">#' + (idx + 1) + typeTag + '</span>';
+          const syncedTag = ttype === 'suno' && entry.clipId && activePid && isClipSyncedToPlaylist(entry.clipId, activePid)
+            ? '<span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">✓ SUNO</span>'
+            : '';
           const linkHtml = entry.url
             ? '<a href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener noreferrer" class="tap shrink-0 inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YT ↗' : 'Suno ↗') + '</a>'
             : '';
@@ -4363,6 +4810,7 @@
               '<div class="min-w-0 flex-1">' +
                 '<div class="flex items-center gap-1.5 min-w-0">' +
                   badge +
+                  syncedTag +
                   '<p class="text-xs font-bold text-white truncate flex-1 min-w-0">' + escapeHtml(entry.title) + '</p>' +
                   (entry.durationSeconds ? '<span class="track-runtime runtime-pill">' + fmtRuntime(entry.durationSeconds) + '</span>' : '') +
                 '</div>' +
@@ -4433,32 +4881,30 @@
       let sunoExportCooldownUntil = 0;
       function sendToSunoPlaylist() {
         const now = Date.now();
-        if (now < sunoExportCooldownUntil) return;
-        sunoExportCooldownUntil = now + 1500;
+        if (sunoBridgeRuntime.inFlight) return;
+        if (now < sunoExportCooldownUntil && !isSunoBridgeConnected()) return;
 
-        const btn = document.getElementById('btnSendSunoPlaylist');
-        if (btn) {
-          btn.disabled = true;
-          setTimeout(function () { btn.disabled = false; }, 1500);
-        }
-
-        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist);
+        const payload = AiuSlots.buildPlayedSunoPayload(partyPlaylist, { showTitle: datedSunoPlaylistTitle() });
         if (!payload.sunoClipIds.length) {
+          sunoExportCooldownUntil = now + 1500;
+          const btn = document.getElementById('btnSendSunoPlaylist');
+          if (btn) {
+            btn.disabled = true;
+            setTimeout(function () { if (!sunoBridgeRuntime.inFlight) btn.disabled = false; }, 1500);
+          }
           showToast('No played Suno tracks to export yet', 'warn');
           return;
         }
 
-        const requestId = 'suno_' + now + '_' + Math.random().toString(36).slice(2, 8);
-        if (document.documentElement.dataset.aiuSunoBridge === 'ready') {
-          window.postMessage({
-            type: 'AIU_EXPORT_SUNO_PLAYLIST',
-            requestId: requestId,
-            showTitle: payload.showTitle,
-            sunoClipIds: payload.sunoClipIds,
-            tracks: payload.tracks
-          }, window.location.origin);
-          showToast('Sent ' + payload.sunoClipIds.length + ' Suno track(s) to Local Suno Bridge', 'info');
+        if (isSunoBridgeConnected()) {
+          dispatchSunoPlaylistSync('manual');
         } else {
+          sunoExportCooldownUntil = now + 1500;
+          const btn = document.getElementById('btnSendSunoPlaylist');
+          if (btn) {
+            btn.disabled = true;
+            setTimeout(function () { if (!sunoBridgeRuntime.inFlight) btn.disabled = false; }, 1500);
+          }
           const setlistText = AiuSlots.formatPlayedSetlistText(partyPlaylist);
           if (btn) btn.dataset.lastCopied = setlistText;
           copyTextSyncBranch(setlistText);
@@ -4583,6 +5029,16 @@
         state.lastMountedUuid = null;
         state.activeTab = 'played';
         partyPlaylist = [];
+        sunoSyncState = { playlistId: '', playlistName: '', rawInput: '', syncedByPlaylist: {} };
+        clearTimeout(sunoBridgeRuntime.safetyTimer);
+        sunoBridgeRuntime.inFlight = false;
+        sunoBridgeRuntime.activeRequestId = '';
+        sunoBridgeRuntime.pendingMode = '';
+        sunoBridgeRuntime.lastError = '';
+        const targetInp = document.getElementById('inputTargetSunoPlaylist');
+        if (targetInp) targetInp.value = '';
+        const sendBtn = document.getElementById('btnSendSunoPlaylist');
+        if (sendBtn) sendBtn.disabled = false;
         // 4. Clear current + N-1 list/queue/history keys only.
         RESET_KEYS.forEach(function (k) { lsSet(k, null); });
         // 5. Re-render the empty states.
@@ -5325,6 +5781,30 @@
           syncAutoPlaylistPlayedToggle();
           setStatus(autoPlaylistPlayed ? 'Auto-Add Played ON — playable tracks auto-append to Party Playlist' : 'Auto-Add Played OFF — manual capture or + Playlist only', 'info');
         });
+        document.getElementById('btnAutoSyncSuno').addEventListener('click', function () {
+          autoSyncSuno = !autoSyncSuno;
+          lsSet(SETTINGS.autoSyncSuno, autoSyncSuno ? 'on' : 'off');
+          syncAutoSyncSunoToggle();
+          setStatus(autoSyncSuno ? 'Auto-Sync Suno ON — newly added Suno tracks push to suno.com automatically' : 'Auto-Sync Suno OFF — click Send to Suno Playlist to push manually', 'info');
+          if (autoSyncSuno) maybeAutoSyncSuno('toggle-on');
+        });
+        const targetSunoInput = document.getElementById('inputTargetSunoPlaylist');
+        targetSunoInput.addEventListener('change', function () {
+          applyTargetSunoPlaylistInput(this.value, false);
+        });
+        targetSunoInput.addEventListener('input', function () {
+          const val = this.value.trim();
+          if (!val || parseTargetSunoPlaylistId(val)) {
+            sunoBridgeRuntime.lastError = '';
+            applyTargetSunoPlaylistInput(val, true);
+          } else {
+            sunoSyncState.rawInput = val;
+          }
+        });
+        document.getElementById('btnCopySunoPlaylistLink').addEventListener('click', copySunoPlaylistLink);
+        document.getElementById('btnOpenSunoPlaylist').addEventListener('click', openSunoPlaylistLink);
+        window.addEventListener('message', onSunoBridgeWindowMessage);
+        window.postMessage({ type: 'AIU_SUNO_BRIDGE_PING' }, window.location.origin);
         document.getElementById('btnCaptureStableQueue').addEventListener('click', captureStableQueueToPartyPlaylist);
         document.getElementById('btnClearPartyPlaylist').addEventListener('click', clearPartyPlaylist);
         document.getElementById('btnCopyPartySunoUrls').addEventListener('click', copyPartySunoUrls);
@@ -5508,6 +5988,9 @@
         parseStageVideoSetting: parseStageVideoSetting,
         partyPlaylist: function () { return partyPlaylist.slice(); },
         autoPlaylistPlayed: function () { return autoPlaylistPlayed; },
+        autoSyncSuno: function () { return autoSyncSuno; },
+        sunoSyncState: function () { return JSON.parse(JSON.stringify(sunoSyncState)); },
+        parseTargetSunoPlaylistId: parseTargetSunoPlaylistId,
         partyCanonicalKey: partyCanonicalKey,
         keepAlive: function () {
           return {

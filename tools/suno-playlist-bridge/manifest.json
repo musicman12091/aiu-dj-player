@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "AIU Suno Playlist Bridge",
+  "version": "6.1.1",
+  "description": "Syncs your AIU Host Deck Party Playlist directly into a real playlist on your open, logged-in suno.com tab. Zero stored tokens.",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AIU Suno Playlist Bridge"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["storage", "tabs", "activeTab", "scripting"],
+  "host_permissions": [
+    "https://suno.com/*",
+    "https://*.suno.com/*",
+    "https://musicman12091.github.io/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://musicman12091.github.io/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": ["core.js", "content-deck.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

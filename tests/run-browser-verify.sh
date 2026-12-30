@@ -44,11 +44,17 @@ if node -e "require('playwright')" >/dev/null 2>&1; then
   PORT="$PORT" timeout "${LIMIT}s" node tests/verify-discord-catcher.cjs 2>&1 | tee scratch/discord-catcher.log
   EXT_STATUS=${PIPESTATUS[0]}
   [ "$EXT_STATUS" = "124" ] && echo "TIMEOUT: catcher check exceeded ${LIMIT}s" | tee -a scratch/discord-catcher.log
+  # The standalone Suno Playlist Bridge, loaded as a real extension against a mock suno.com Clerk/studio-api tab.
+  PORT="$PORT" timeout "${LIMIT}s" node tests/verify-suno-bridge.cjs 2>&1 | tee scratch/suno-bridge.log
+  SUNO_STATUS=${PIPESTATUS[0]}
+  [ "$SUNO_STATUS" = "124" ] && echo "TIMEOUT: suno bridge check exceeded ${LIMIT}s" | tee -a scratch/suno-bridge.log
 else
-  echo "SKIPPED v6 broadcast and Discord catcher checks: Playwright is not installed, so stage / playlist / inbox / extension were NOT verified" | tee scratch/broadcast-v6.log
+  echo "SKIPPED v6 broadcast, Discord catcher and Suno bridge checks: Playwright is not installed, so stage / playlist / inbox / extensions were NOT verified" | tee scratch/broadcast-v6.log
   V6_STATUS=3
   EXT_STATUS=3
+  SUNO_STATUS=3
 fi
 [ "$STATUS" != "0" ] && exit "$STATUS"
 [ "$V6_STATUS" != "0" ] && exit "$V6_STATUS"
-exit "$EXT_STATUS"
+[ "$EXT_STATUS" != "0" ] && exit "$EXT_STATUS"
+exit "$SUNO_STATUS"

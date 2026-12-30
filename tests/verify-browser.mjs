@@ -1053,15 +1053,15 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV13: swText.includes('aiu-deck-shell-v13'),
+      swHasV14: swText.includes('aiu-deck-shell-v14'),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v13, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v14, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV13 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV14 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');

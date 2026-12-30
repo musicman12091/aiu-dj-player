@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AIU Suno Playlist Bridge</title>
+<style>
+  body { font: 13px/1.45 system-ui, sans-serif; width: 320px; margin: 0; padding: 12px; background: #14171e; color: #f5f5fa; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  p { margin: 6px 0; color: #b6bdcd; }
+  #state { color: #f5f5fa; font-weight: 700; }
+  #hint, #lastSync { word-break: break-word; }
+  .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid #565c70; background: #292c38; color: #f5f5fa; }
+  .pill.ok { background: #143526; border-color: #34d399; color: #d1fae5; }
+  .pill.warn { background: #3b1925; border-color: #f04968; color: #ffe4e6; }
+  .row { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; align-items: center; }
+  button, a.btn { font: inherit; font-weight: 650; padding: 7px 11px; border-radius: 5px; border: 1px solid #565c70; background: #292c38; color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
+  button.primary, a.btn.primary { background: #b51e40; border-color: #f04968; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, a.btn:focus-visible { outline: 2px solid #b39aff; outline-offset: 2px; }
+  .meta { border-top: 1px solid #323641; margin-top: 10px; padding-top: 8px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>AIU Suno Playlist Bridge</h1>
+  <div class="row">
+    <span id="sunoPill" class="pill">Suno: checking…</span>
+    <span id="deckPill" class="pill">Deck: checking…</span>
+  </div>
+  <p id="state" role="status">Checking browser tabs…</p>
+  <p id="hint"></p>
+  <div class="row">
+    <button id="btnReconnect" class="primary" type="button">Reconnect Deck Tabs</button>
+    <a id="linkOpenSuno" class="btn" href="https://suno.com" target="_blank" rel="noopener noreferrer">Open suno.com ↗</a>
+  </div>
+  <div class="meta">
+    <p id="stats">Session: 0 syncs · 0 tracks added</p>
+    <p id="lastSync"></p>
+  </div>
+  <script src="core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

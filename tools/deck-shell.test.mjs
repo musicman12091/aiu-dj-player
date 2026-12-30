@@ -159,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v13';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v14';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -258,7 +258,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell'],
       delete: key => removed.push(key)
     }
   };
@@ -270,7 +270,7 @@ test('every installed shell path exists and activation only removes obsolete hos
   }
   assert.ok(installed.includes('./assets/castle-ice.webp'));
   for (const path of installed) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
-  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12']);
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13']);
 });
 
 test('Studio keeps exactly one of each persistent player and a multiline playlist input', () => {
@@ -314,14 +314,25 @@ test('v6.1.0: Live-DJ Party Playlist Maker in index.html, persistent aiu_party_p
     'btnCopyPartySunoUrls',
     'btnCopyPartySetlist',
     'btnExportSetlist',
-    'btnSendSunoPlaylist'
+    'btnSendSunoPlaylist',
+    'sunoBridgeBadge',
+    'btnAutoSyncSuno',
+    'inputTargetSunoPlaylist',
+    'btnCopySunoPlaylistLink',
+    'btnOpenSunoPlaylist',
+    'sunoSyncStatus'
   ]) {
     assert.equal(indexHtml.split('id="' + id + '"').length, 2, 'unique id=' + id);
   }
   assert.match(page, /id="btnAutoPlaylistPlayed"[^>]*aria-pressed="true"[^>]*data-state="on"[^>]*>Auto-Add Played: ON<\/button>/);
+  assert.match(page, /id="btnAutoSyncSuno"[^>]*aria-pressed="true"[^>]*data-state="on"[^>]*>Auto-Sync Suno: ON<\/button>/);
   assert.match(page, /id="btnCaptureStableQueue"[^>]*>Capture Stable Queue<\/button>/);
   assert.match(page, /id="btnClearPartyPlaylist"[^>]*>New \/ Clear Playlist<\/button>/);
+  assert.match(page, /id="btnCopySunoPlaylistLink"[^>]*>Copy Suno Playlist Link<\/button>/);
+  assert.match(page, /id="btnOpenSunoPlaylist"[^>]*>Open Suno Playlist ↗<\/button>/);
   assert.match(indexHtml, /const PARTY_PLAYLIST_KEY = 'aiu_party_playlist_v1';/);
+  assert.match(indexHtml, /const SUNO_SYNC_KEY = 'aiu_suno_sync_v1';/);
+  assert.match(indexHtml, /AIU_SUNO_PLAYLIST_RESULT/);
   assert.match(indexHtml, /data-action="add-party-playlist"/);
   assert.doesNotMatch(page, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
 });
