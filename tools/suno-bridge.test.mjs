@@ -277,9 +277,194 @@ test('extension manifest, MAIN-world execution, zero stored tokens, and zero Dis
   }
 
   const deckSide = read('content-deck.js');
-  assert.match(deckSide, /if \(!isCurrentDeck\(d\)\) \{\s*showStaleDeckToast\(\);/);
+  // No deck tab is refused any more: the stale toast is gone and an older deck gets the live shim.
+  assert.doesNotMatch(deckSide, /showStaleDeckToast|STALE_DECK_ERROR|deckToast|Stale Host Deck/);
   assert.match(deckSide, /dataset\.partyPlaylistVersion/);
+  assert.match(deckSide, /window\.addEventListener\('click', onSendClickCapture, true\)/);
+  assert.match(deckSide, /e\.stopImmediatePropagation\(\);/);
+  assert.match(deckSide, /'aiu_a57_dj_deck_v2'/);
+  assert.match(deckSide, /'aiu_party_playlist_v1'/);
+  assert.doesNotMatch(deckSide, /backdrop-filter|blur\(/);
   assert.doesNotMatch(deckSide, /innerHTML/);
+});
+
+// ---------- Live shim: content-deck.js runs unmodified inside node:vm against a fake deck page.
+function deckRig({ version = '', tracks = [], nowPlaying = null, preCue = null, reply = null } = {}) {
+  const byId = new Map();
+  const unregister = (n) => { if (n._id) byId.delete(n._id); n.children.forEach(unregister); };
+  const mk = (tag) => ({
+    tagName: tag, style: {}, dataset: {}, children: [], parentNode: null, listeners: {}, textContent: '', disabled: false, _id: '', attrs: {},
+    get id() { return this._id; },
+    set id(v) { this._id = v; byId.set(v, this); },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k] || null; },
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+    insertBefore(c, ref) { c.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; if (i === -1) this.children.push(c); else this.children.splice(i, 0, c); return c; },
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); unregister(c); return c; },
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    closest(sel) { return sel === '#' + this._id ? this : null; },
+    select() {},
+    click() { (this.listeners.click || []).forEach((fn) => fn({ target: this })); }
+  });
+  const html = mk('html');
+  if (version) html.dataset.partyPlaylistVersion = version;
+  const section = mk('section'); section.id = 'activePlaylistSection';
+  const corner = mk('svg'); corner.setAttribute('class', 'kintsugi-corner kintsugi-corner-tl'); section.appendChild(corner);
+  const header = mk('div'); header.setAttribute('class', 'flex'); section.appendChild(header);
+  const sendBtn = mk('button'); sendBtn.id = 'btnSendSunoPlaylist'; sendBtn.textContent = 'Send to Suno Playlist';
+  const store = new Map();
+  const localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); }
+  };
+  const setDeck = (d) => store.set('aiu_a57_dj_deck_v2', JSON.stringify(d));
+  setDeck({ activeTab: 'played', nowPlaying, preCue, submissionsOpen: true, tracks });
+  const sent = [], posted = [], copied = [], ticks = [], runtimeListeners = [];
+  const winListeners = { click: [], message: [] };
+  const window = {
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    postMessage(data) { posted.push(data); }
+  };
+  const origin = 'https://musicman12091.github.io';
+  const answer = reply || ((msg) => (msg.type === 'AIU_SYNC_SUNO_PLAYLIST'
+    ? { ok: true, created: !msg.payload.playlistId, playlistId: PL, addedClipIds: msg.payload.sunoClipIds, skippedClipIds: [], skippedUnpublished: [] }
+    : { ok: true }));
+  const ctx = vm.createContext({
+    document: { documentElement: html, body: mk('body'), getElementById: (id) => byId.get(id) || null, createElement: mk, execCommand: () => true },
+    window, location: { origin }, localStorage,
+    chrome: { runtime: { id: 'ext', sendMessage(msg) { sent.push(msg); return Promise.resolve(answer(msg)); }, onMessage: { addListener(fn) { runtimeListeners.push(fn); } } } },
+    navigator: { clipboard: { writeText(t) { copied.push(t); return Promise.resolve(); } } },
+    setInterval: (fn) => { ticks.push(fn); return ticks.length; },
+    clearInterval: () => {},
+    console
+  });
+  vm.runInContext(read('core.js'), ctx);
+  vm.runInContext(read('content-deck.js'), ctx);
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  const dispatch = (type, ev) => {
+    for (const fn of winListeners[type] || []) { if (ev.stopped) break; fn(ev); }
+    return ev;
+  };
+  const windowClick = (target) => dispatch('click', { target, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; } });
+  const windowMessage = (data) => dispatch('message', { source: window, origin, data, stopped: false, stopImmediatePropagation() { this.stopped = true; } });
+  const party = () => JSON.parse(store.get('aiu_party_playlist_v1') || '[]');
+  const shim = () => JSON.parse(store.get('aiu_suno_live_shim_v1') || 'null');
+  // Payloads are built inside the vm realm; a JSON round-trip gives this realm's arrays for deepEqual.
+  const syncs = () => JSON.parse(JSON.stringify(sent.filter((m) => m.type === 'AIU_SYNC_SUNO_PLAYLIST').map((m) => m.payload)));
+  return { html, section, sendBtn, store, setDeck, sent, posted, copied, ticks, settle, windowClick, windowMessage, party, shim, syncs, el: (id) => byId.get(id) || null };
+}
+
+const sunoRow = (id, n, status) => ({ id, songUuid: clip(n), source: 'suno', trackType: 'suno', status, title: 'Song ' + n, artist: 'AIU', url: 'https://suno.com/song/' + clip(n) });
+
+test('live shim on a pre-v15 deck: baseline never dumps old Played rows, only new plays / captures / the live playlist reach Suno', async () => {
+  const old = Array.from({ length: 199 }, (_, i) => sunoRow('row' + (i + 1), i + 1, 'played'));
+  const oldIds = new Set(old.map((t) => t.songUuid));
+  const live = [
+    sunoRow('np', 900, 'playing'),
+    sunoRow('q1', 901, 'queued'),
+    sunoRow('q2', 902, 'queued'),
+    { id: 'q3', songUuid: 'yt-abcdefghijk', source: 'youtube', trackType: 'youtube', status: 'queued', title: 'YT' }
+  ];
+  const deck = { activeTab: 'played', nowPlaying: { id: 'np', songUuid: clip(900), source: 'suno' }, preCue: { id: 'q1', songUuid: clip(901), source: 'suno' }, submissionsOpen: true, tracks: old.concat(live) };
+  const rig = deckRig({ tracks: deck.tracks, nowPlaying: deck.nowPlaying, preCue: deck.preCue });
+  await rig.settle();
+
+  // Attach: the bar sits above the panel header, after the decorative corner; nothing is sent.
+  assert.equal(rig.section.children[1].id, 'aiuLiveSunoBar');
+  assert.equal(rig.html.dataset.aiuSunoBridge, 'ready');
+  assert.equal(rig.html.dataset.aiuSunoLiveShim, 'on');
+  assert.equal(rig.shim().seen.length, 199, 'every existing Played row is in the baseline');
+  assert.deepEqual(rig.party(), []);
+  assert.equal(rig.syncs().length, 0);
+  assert.match(rig.el('aiuLiveSunoStatus').textContent, /Baseline locked: 199 old Played/);
+  assert.equal(rig.ticks.length, 1, 'one watcher');
+
+  // The playing song finishes: exactly that one row is appended and synced.
+  deck.tracks.find((t) => t.id === 'np').status = 'played';
+  rig.setDeck(deck);
+  rig.ticks[0]();
+  await rig.settle();
+  assert.deepEqual(rig.party().map((e) => e.key), [clip(900)]);
+  assert.equal(rig.syncs().length, 1);
+  assert.deepEqual(rig.syncs()[0].sunoClipIds, [clip(900)]);
+  assert.equal(rig.syncs()[0].schemaVersion, 15);
+  assert.equal(rig.syncs()[0].publicOnly, true, 'Vault Shield stays ON');
+  assert.equal(rig.syncs()[0].playlistId, null);
+  assert.equal(rig.syncs()[0].mode, 'auto');
+  rig.ticks[0]();
+  await rig.settle();
+  assert.equal(rig.syncs().length, 1, 'an unchanged deck sends nothing');
+
+  // Capture Stable Queue: [nowPlaying, preCue, ...queue] in order, de-duplicated, into the same playlist.
+  rig.el('aiuLiveSunoCapture').click();
+  await rig.settle();
+  assert.deepEqual(rig.party().map((e) => e.key), [clip(900), clip(901), clip(902), 'yt-abcdefghijk']);
+  assert.equal(rig.syncs().length, 2);
+  assert.deepEqual(rig.syncs()[1].sunoClipIds, [clip(901), clip(902)]);
+  assert.deepEqual(rig.syncs()[1].allSunoClipIds, [clip(900), clip(901), clip(902)]);
+  assert.equal(rig.syncs()[1].playlistId, PL);
+  assert.equal(rig.syncs()[1].autoCreated, true);
+
+  // SEND TO SUNO PLAYLIST: the old deck's handler never runs, and its 199-row export is dropped.
+  const click = rig.windowClick(rig.sendBtn);
+  assert.equal(click.stopped && click.prevented, true);
+  const dump = rig.windowMessage({ type: 'AIU_EXPORT_SUNO_PLAYLIST', requestId: 'suno_legacy', showTitle: 'x', sunoClipIds: [...oldIds] });
+  assert.equal(dump.stopped, true);
+  await rig.settle();
+  assert.equal(rig.syncs().length, 2, 'everything is already synced, so nothing more is sent');
+  assert.match(rig.el('aiuLiveSunoStatus').textContent, /already in your Suno playlist/);
+
+  rig.el('aiuLiveSunoCopy').click();
+  await rig.settle();
+  assert.deepEqual(rig.copied, ['https://suno.com/playlist/' + PL]);
+
+  // New / Clear needs two clicks, then forgets the playlist on both sides.
+  rig.el('aiuLiveSunoClear').click();
+  assert.equal(rig.party().length, 4, 'first click only arms');
+  rig.el('aiuLiveSunoClear').click();
+  await rig.settle();
+  assert.equal(rig.store.has('aiu_party_playlist_v1'), false);
+  assert.equal(rig.shim().playlistId, '');
+  const clears = rig.sent.filter((m) => m.type === 'AIU_CLEAR_SUNO_PLAYLIST');
+  assert.equal(clears.length, 1);
+  assert.equal(clears[0].payload.schemaVersion, 15);
+
+  // Empty live playlist + SEND: only the Suno song playing right now goes out.
+  rig.windowClick(rig.sendBtn);
+  await rig.settle();
+  assert.equal(rig.syncs().length, 3);
+  assert.deepEqual(rig.syncs()[2].sunoClipIds, [clip(900)]);
+  assert.equal(rig.syncs()[2].playlistId, null);
+
+  for (const p of rig.syncs()) {
+    for (const id of p.sunoClipIds.concat(p.allSunoClipIds)) assert.equal(oldIds.has(id), false, 'old Played history never leaves the deck');
+  }
+  assert.equal(rig.posted.some((m) => m && m.errorCode === 'stale_deck'), false);
+});
+
+test('live shim: a burst of Played rows is treated as old history; a v15 deck gets no shim and the plain relay', async () => {
+  const rig = deckRig({ tracks: [] });
+  await rig.settle();
+  assert.equal(rig.shim().seen.length, 0);
+  rig.setDeck({ nowPlaying: null, preCue: null, tracks: Array.from({ length: 10 }, (_, i) => sunoRow('late' + i, 500 + i, 'played')) });
+  rig.ticks[0]();
+  await rig.settle();
+  assert.deepEqual(rig.party(), []);
+  assert.equal(rig.syncs().length, 0);
+  assert.equal(rig.shim().seen.length, 10);
+
+  const v15 = deckRig({ version: 'v15', tracks: [sunoRow('p1', 1, 'played')] });
+  await v15.settle();
+  assert.equal(v15.el('aiuLiveSunoBar'), null);
+  assert.equal(v15.ticks.length, 0);
+  assert.equal(v15.shim(), null);
+  assert.equal(v15.windowClick(v15.sendBtn).stopped, false, 'the v15 deck keeps its own Send handler');
+  v15.windowMessage({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId: 'suno_v15', showTitle: TITLE, playlistId: null, sunoClipIds: [A], allSunoClipIds: [A, B], mode: 'manual', publicOnly: true });
+  await v15.settle();
+  assert.deepEqual(v15.syncs()[0].sunoClipIds, [A]);
+  assert.deepEqual(v15.syncs()[0].allSunoClipIds, [A, B]);
+  assert.equal(v15.posted.some((m) => m && m.type === 'AIU_SUNO_PLAYLIST_RESULT' && m.requestId === 'suno_v15' && m.ok === true), true);
 });
 
 // ---------- Simulated MV3 service worker: background.js runs unmodified inside node:vm against a fake
