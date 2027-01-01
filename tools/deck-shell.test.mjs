@@ -159,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v15';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v16';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -258,7 +258,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell', 'zur-shell-v21', 'AIU-DECK-SHELL-v3', 'xaiu-deck-shell-v1'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'aiu-deck-shell-v16', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell', 'zur-shell-v21', 'AIU-DECK-SHELL-v3', 'xaiu-deck-shell-v1'],
       delete: key => removed.push(key)
     }
   };
@@ -276,8 +276,8 @@ test('every installed shell path exists and activation only removes obsolete hos
     assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
   }
   assert.equal(new Set(installed).size, installed.length, 'no duplicate shell paths');
-  // Strict aiu-deck-shell-* eviction: every older deck shell goes, v15 and every other cache stay.
-  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14']);
+  // Strict aiu-deck-shell-* eviction: every older deck shell goes (v15 included since v6.1.3), v16 and every other cache stay.
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15']);
 });
 
 test('v6.1.2: sw v15 serves request.mode === "navigate" network-first (revalidated) with cache fallback', async () => {

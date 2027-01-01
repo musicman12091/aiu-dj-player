@@ -148,18 +148,25 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     await post('1000000000000000000', 'History', 'older message scrolled into view ' + link(song(7)));
     await post('1000000000000000010', 'Repost', 'link that was on screen at Arm time ' + link(song(9)));
     await post('1000000000000000011', 'Alice\u202E', 'my new one! ' + link(song(1) + '?sh=abc') + ' enjoy ' + link('https://example.com/other'));
+    // v6.1.3: the deck's 1-Track Limit is ON by default. Alice's first link waits in the Bot Inbox; her follow-up link
+    // (a message without a name header, so the same author) is relayed by the extension and tossed by the deck.
+    // The first link is given time to land so the order of the two relays is fixed.
+    await until(deck, () => document.querySelectorAll('#v6InboxList .v6-inbox-row').length === 1);
+    assert.equal((await deck.locator('#hygieneTossCount').textContent()).trim(), 'Tossed: 0');
     await post('1000000000000000012', '', link('https://youtu.be/dQw4w9WgXcQ?si=x') + ' and a playlist ' + link('https://suno.com/playlist/55555555-5555-4555-8555-555555555555'));
     await post('1000000000000000013', 'Carol', 'same song again ' + link(song(1)));
     await post('1000000000000000014', 'Elsewhere', 'other channel ' + link(song(6)), OTHER);
-    await until(deck, () => document.querySelectorAll('#v6InboxList .v6-inbox-row').length === 2);
+    await until(deck, () => document.querySelector('#hygieneTossCount').textContent.trim() === 'Tossed: 1');
     await sleep(600);
     const text = await inbox();
-    assert.equal(await deck.locator('#v6InboxList .v6-inbox-row').count(), 2, text);
+    assert.equal(await deck.locator('#v6InboxList .v6-inbox-row').count(), 1, text);
     assert.match(text, /Suno song · 11111111\nAlice · Discord · this PC only\n“my new one! enjoy”/);
-    assert.match(text, /YouTube · dQw4w9WgXcQ\nAlice · Discord · this PC only/, 'a follow-up message without a name header belongs to the same author');
-    assert.doesNotMatch(text, /History|Repost|Carol|Elsewhere|Early|OldUser|55555555/);
-    assert.match(await popup.locator('#state').textContent(), /ARMED · 2 link/);
-    ok('captures only new messages of the armed channel, once per link, into the deck Bot Inbox');
+    assert.match(await deck.locator('#v6InboxStatus').textContent(), /^Tossed extra link from Alice \(YouTube · dQw4w9WgXcQ\): 1-Track Limit/, 'a follow-up message without a name header belongs to the same author');
+    assert.equal((await deck.locator('#hygieneTossCount').textContent()).trim(), 'Tossed: 1', 'only the follow-up was tossed: the repost of a link already seen is never relayed');
+    assert.doesNotMatch(text, /History|Repost|Carol|Elsewhere|Early|OldUser|55555555|dQw4w9WgXcQ/);
+    // The popup re-reads its count every 1.5 s: both of Alice's links were passed on by the extension, and only those two.
+    await until(popup, () => /ARMED · 2 link/.test(document.querySelector('#state').textContent));
+    ok('captures only new messages of the armed channel, once per link, into the deck Bot Inbox; a second link from the same author is tossed (1-Track Limit)');
 
     // ---- read-only: the Discord tab made no request of its own, and nothing reached the Worker
     assert.deepEqual([...new Set(discordRequests)], ['GET discord.com/channels/@me', 'GET discord.com/channels/' + G + '/' + CH]);
@@ -200,6 +207,14 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     deck.on('pageerror', (e) => errors.push(e.message));
     await deck.goto(BASE + '?preexisting=1', { waitUntil: 'domcontentloaded' });
     await until(deck, () => !!window.__aiuDeck);
+    // 1-Track Limit OFF from here on: the voice-drawer check below needs both links of one author to reach the Bot Inbox.
+    await until(deck, () => {
+      const b = document.getElementById('btnOnePerUser');
+      if (b.getAttribute('aria-pressed') === 'true') b.click();
+      return b.getAttribute('aria-pressed') === 'false';
+    });
+    assert.deepEqual(await deck.evaluate(() => [document.getElementById('btnOnePerUser').getAttribute('aria-pressed'), document.getElementById('btnOnePerUser').textContent.trim(), localStorage.getItem('aiu_hygiene_one_per_user_v1')]),
+      ['false', '1-Track Limit: OFF', 'off']);
 
     const preVoiceUrl = 'https://ptb.discord.com/channels/' + G + '/' + VOICE_CH + '/threads?voice=1&hold_idle=1#side-chat';
     await discord.goto(preVoiceUrl, { waitUntil: 'domcontentloaded' });
@@ -280,7 +295,8 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     deck = await openDeck();
     await until(deck, () => document.querySelector('#v6InboxList').textContent.includes('Held'));
     assert.match(await inbox(), /Suno song · 33333333\nHeld · Discord · this PC only/);
-    assert.match(await inbox(), /YouTube · dQw4w9WgXcQ/, 'captures not yet approved survive a deck reload');
+    assert.match(await inbox(), /YouTube · Zz99Yy88Xx7/, 'captures not yet approved survive a deck reload');
+    assert.equal(await deck.locator('#btnOnePerUser').getAttribute('aria-pressed'), 'false', 'the 1-Track Limit choice survives a deck reload');
     ok('held while no deck tab is open, delivered when it opens');
 
     // ---- optional: with a host key and no deck tab, the link goes to the Worker inbox

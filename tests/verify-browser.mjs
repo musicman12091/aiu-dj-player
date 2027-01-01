@@ -1053,17 +1053,17 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV15: swText.includes("const CACHE = 'aiu-deck-shell-v15';"),
+      swHasV16: swText.includes("const CACHE = 'aiu-deck-shell-v16';"),
       swHasTex: swText.includes('./assets/castle-ice.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v15, 0 leading /assets/',
+  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v16, 0 leading /assets/',
     visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV15 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV16 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
-  // (1b) v6.1.2: sw v15 controls the deck and serves a real navigation network-first (no stale cached shell).
+  // (1b) v6.1.2 (cache v16 since v6.1.3): the service worker controls the deck and serves a real navigation network-first (no stale cached shell).
   // This harness normally bypasses the service worker so its network mocks see every request. For this one
   // check the bypass is lifted: the deck is loaded through the worker, then an iframe navigation is made inside
   // its scope. workerStart > 0 means the worker's fetch handler answered the navigation. The deck entry in the
@@ -1090,7 +1090,7 @@ async function v51KintsugiScenario(vp) {
     } catch (e) { title = 'ERR ' + e.message; }
     frame.remove();
     const names = await caches.keys();
-    const cache = await caches.open('aiu-deck-shell-v15');
+    const cache = await caches.open('aiu-deck-shell-v16');
     const liveText = await (await fetch('./index.html', { cache: 'no-store' })).text();
     let cachedText = '';
     for (let i = 0; i < 20; i++) {
@@ -1118,9 +1118,9 @@ async function v51KintsugiScenario(vp) {
   await navigate(BASE + 'index.html');
   await sleep(600);
   await installProbes();
-  check(G, 'v1b sw v15 active + controlling, deck and iframe navigations answered by the worker network-first, only the v15 shell cached and it matches the live deck',
+  check(G, 'v1b sw v16 active + controlling, deck and iframe navigations answered by the worker network-first, only the v16 shell cached and it matches the live deck',
     swNav.active && swNav.controlled && swNav.deckViaWorker && swNav.deckBooted && swNav.frameLoaded && swNav.frameTitle === 'seed' && swNav.viaWorker &&
-    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v15' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
+    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v16' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
 
   // (1c) v6.1.2: Unpublished Vault Shield toggle defaults ON, persists OFF/ON in aiu_suno_public_only_v1, deck is tagged v15.
   const shield = await evaluate(`(async () => {

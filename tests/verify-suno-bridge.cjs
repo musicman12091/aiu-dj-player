@@ -7,8 +7,9 @@
     3. Unpublished Vault Shield (default ON): owned unpublished WIP, guest unpublished (404) and trashed clips are blocked; a guest PUBLIC
        clip is allowed; order follows the input even when lookups finish out of order; Vault Shield OFF lets the owned WIP through.
     4. Pasted existing target: GET /api/playlist/<uuid>/?page=1..2 dedup + V1 POST /api/playlist/update_clips/ fallback.
-    5. Pre-v15 block: an untagged ~200-row dump (and a tagged call from a page without dataset.partyPlaylistVersion) reaches Suno 0 times
-       and shows the reopen toast.
+    5. Pre-v15 handling after 86d04c1 (no deck tab is refused any more): an untagged ~200-row dump on a v15 deck is ignored; on a page
+       without dataset.partyPlaylistVersion the live shim mounts, baselines the existing Played rows and sends only the live playlist
+       (0 old Played clip ids reach Suno); an untagged sync sent straight to the background worker is still answered 'stale_deck'.
     6. Double-click: two simultaneous blank-target requests -> 1 playlist, N unique clips, batches of 30; a real dblclick on
        #btnSendSunoPlaylist -> 1 request, button locked with 'Syncing X/Y...'.
     7. 404 recovery: the auto-created playlist deleted on suno.com is cleared and recreated from the whole Party Playlist.
@@ -512,31 +513,78 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     });
     ok('existing target playlist URL: paginated GET dedup (?page=1..2) + V1 /api/playlist/update_clips/ fallback');
 
-    // ---- 5. Pre-v15 block: an untagged ~200-row dump never reaches Suno and shows the reopen toast
+    // ---- 5. Pre-v15 handling after 86d04c1. content-deck.js no longer refuses any deck tab:
+    //         a. an untagged call on a v15 deck is ignored (nothing forwarded, no shim);
+    //         b. a page WITHOUT dataset.partyPlaylistVersion (the v12 build GitHub Pages still serves) gets the live shim, which drops
+    //            the old deck's Played-history clip list and sends only the live playlist;
+    //         c. an untagged payload sent straight to the background worker is still refused with 'stale_deck'.
     before = apiCalls.length;
     const dump = Array.from({ length: 200 }, (_, i) => dumpClip(i + 1));
+    const dumpSent = (list) => list.filter((c) => dump.some((id) => c.path.includes(id) || JSON.stringify(c.body || '').includes(id))).length;
+    const sendIdle = () => until(deck, () => {
+      const b = document.querySelector('#btnSendSunoPlaylist');
+      return !b.disabled && b.textContent.trim() === 'Send to Suno Playlist';
+    });
+
+    // 5a. v15 deck page, untagged call (no schemaVersion).
     await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', requestId: 'legacy_dump_1', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: dump, mode: 'manual' });
-    const staleRes = await resultFor('legacy_dump_1');
-    assert.equal(staleRes.ok, false);
-    assert.equal(staleRes.errorCode, 'stale_deck');
-    assert.match(staleRes.error, /reopen/i);
-    assert.match(await toast(), /Stale Host Deck tab \(pre-v15\) blocked.*reopen the AIU Host Deck/);
-    assert.equal(await deck.locator('#deckToast').evaluate((el) => !el.classList.contains('hidden')), true, 'reopen toast is visible');
-    // Tagged message, but the page does not carry dataset.partyPlaylistVersion (a spoofed / half-updated deck).
+    const untagged = await resultFor('legacy_dump_1');
+    assert.equal(untagged.ok, false);
+    assert.equal(untagged.errorCode, 'bad_request', 'an untagged call on a v15 deck is ignored, not relayed');
+    assert.equal(await deck.locator('#aiuLiveSunoBar').count(), 0, 'a v15 deck never gets the live shim bar');
+    await sleep(300);
+    assert.equal(apiCalls.length, before, '0 Suno API calls for an untagged call on a v15 deck');
+
+    // 5b. No dataset.partyPlaylistVersion -> the 86d04c1 live shim. Its baseline is every Played row that already exists; the old
+    //     deck's export (here a 200-row Played dump) is swallowed and the live playlist is synced in its place.
+    await sendIdle();
+    const playedRowIds = await deck.evaluate(() => window.__aiuDeck.getState().tracks.filter((t) => t.status === 'played').map((t) => t.id));
+    assert.equal(playedRowIds.length, 2, 'A and the YouTube row are already Played when the shim attaches');
+    const liveClipIds = await deck.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.clipId).filter(Boolean));
+    assert.deepEqual(liveClipIds, [A, B, W, C, G, T]);
     await deck.evaluate(() => { delete document.documentElement.dataset.partyPlaylistVersion; });
-    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', schemaVersion: 15, requestId: 'legacy_dump_2', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: dump, mode: 'manual' });
-    assert.equal((await resultFor('legacy_dump_2')).errorCode, 'stale_deck');
+    await post({ type: 'AIU_EXPORT_SUNO_PLAYLIST', requestId: 'legacy_dump_2', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: dump, mode: 'manual' });
+    await until(deck, () => document.documentElement.dataset.aiuSunoLiveShim === 'on' && !!document.getElementById('aiuLiveSunoBar'));
+    assert.equal(await deck.locator('#activePlaylistSection #aiuLiveSunoBar').count(), 1, 'LIVE SUNO PLAYLIST MAKER bar is mounted in #activePlaylistSection');
+    await until(deck, () => /^Synced \+\d+ to Suno/.test(document.querySelector('#aiuLiveSunoStatus').textContent));
+    await sendIdle();
+    const shim = await deck.evaluate(() => JSON.parse(localStorage.getItem('aiu_suno_live_shim_v1')));
+    assert.deepEqual(shim.seen, playedRowIds, 'baseline: every Played row that existed at first attach is marked seen and never sent');
+    assert.equal(shim.playlistId, P1, 'the shim landed in the playlist the bridge already auto-created today');
+    assert.deepEqual(shim.blocked.slice().sort(), [G, T].sort(), 'Vault Shield still applies to the shim');
+    const shimCalls = apiCalls.slice(before);
+    assert.ok(shimCalls.length > 0, 'the shim synced the live playlist through the background worker');
+    assert.equal(dumpSent(shimCalls), 0, '0 of the 200 old Played clip ids reached Suno');
+    assert.equal(shimCalls.filter((c) => c.method === 'POST').length, 0, 'nothing created or added: every live clip was already on Suno or blocked');
+    for (const c of shimCalls.filter((x) => x.path.startsWith('/api/clip/'))) {
+      assert.ok(liveClipIds.includes(c.path.slice(10)), 'only live-playlist clips are looked up: ' + c.path);
+    }
+    assert.equal(await deck.evaluate(() => window.__bridgeResults.some((r) => r.requestId === 'legacy_dump_2')), false, 'the old export is swallowed; the shim reports in its own bar');
+    assert.equal(await deck.evaluate(() => window.__aiuDeck.partyPlaylist().length), 7, 'the live Party Playlist is unchanged');
+    assert.equal(playlists.size, 2, 'no playlist was created for a dump');
+    // What the shim's one sync adds to the popup stats in section 9 (it answers in its bar, not through the page).
+    const shimSyncs = 1;
+    const shimBlocked = shim.blocked.length;
+    // Back to a v15 deck: the shim notices on its next scan and takes its bar away.
     await deck.evaluate(() => { document.documentElement.dataset.partyPlaylistVersion = 'v15'; });
-    // The background worker refuses an untagged payload on its own too (defense in depth behind the content script).
+    await until(deck, () => !document.getElementById('aiuLiveSunoBar') && document.documentElement.dataset.aiuSunoLiveShim === undefined);
+    await sendIdle();
+
+    // 5c. The background worker refuses an untagged payload on its own (defense in depth behind the content script).
+    const callsBeforeDirect = apiCalls.length;
     const direct = await popup.evaluate((ids) => chrome.runtime.sendMessage({
       type: 'AIU_SYNC_SUNO_PLAYLIST',
       payload: { requestId: 'legacy_dump_3', showTitle: 'Old Played Dump', playlistId: null, sunoClipIds: ids, mode: 'manual' }
     }), dump);
+    assert.equal(direct.ok, false);
     assert.equal(direct.errorCode, 'stale_deck');
+    assert.match(direct.error, /Stale Host Deck tab \(pre-v15\) blocked.*reopen the AIU Host Deck/);
     await sleep(300);
-    assert.equal(apiCalls.length, before, '0 Suno API calls for 3 pre-v15 dumps');
+    assert.equal(apiCalls.length, callsBeforeDirect, '0 Suno API calls for an untagged background sync');
+    assert.equal(dumpSent(apiCalls), 0, 'no old Played clip id ever reached Suno');
     assert.equal(playlists.size, 2, 'no playlist was created for a dump');
-    ok('pre-v15 block: untagged 200-row dump refused by content script and by background, reopen toast shown, 0 Suno calls');
+    assert.equal(createCount, 1);
+    ok('pre-v15 after 86d04c1: untagged call ignored on a v15 deck; no partyPlaylistVersion -> live shim, 0 old Played sent; untagged background sync -> stale_deck');
 
     // ---- 6. Double-click -> 1 playlist with N unique clips
     await deck.locator('#btnAutoSyncSuno').click(); // OFF: the next captures must not sync by themselves
@@ -692,7 +740,7 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     const blockedTotal = okRuns.reduce((n, r) => n + r.skippedUnpublished.length + r.skippedTrashed.length, 0);
     await popup.bringToFront();
     await popup.locator('#btnReconnect').click();
-    const statsLine = okRuns.length + ' sync(s) · ' + addedTotal() + ' track(s) added · ' + createCount + ' playlist(s) created · ' + blockedTotal + ' unpublished/trashed blocked';
+    const statsLine = (okRuns.length + shimSyncs) + ' sync(s) · ' + addedTotal() + ' track(s) added · ' + createCount + ' playlist(s) created · ' + (blockedTotal + shimBlocked) + ' unpublished/trashed blocked';
     await until(popup, (line) => document.querySelector('#stats').textContent.includes(line), statsLine);
     assert.equal(createCount, 4, '4 playlists in the whole run: first auto-create, race, double-click, 404 recreate');
     assert.match(await popup.locator('#lastSync').textContent(), /AI: UNDERGROUND — Live Set/);

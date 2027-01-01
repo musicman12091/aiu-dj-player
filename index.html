@@ -404,6 +404,11 @@
     .runtime-pill, #autoText, #cardElapsed { font-variant-numeric: tabular-nums; }
     #inputSunoUrl { padding-block: .45rem; resize: vertical; }
     #btnCopyList { min-height: 32px; border-radius: 999px; padding-inline: .75rem; }
+    /* The Active Playlist header wraps onto two rows at desktop widths (1-Track Limit + Tossed count), so the
+       list gives that height back and the Played / Failed drawer stays on screen. */
+    @media (min-width: 1024px) {
+      #queueListContainer { max-height: calc(100vh - 19.75rem); }
+    }
     .link-slot form { display: flex; gap: .5rem; }
     .link-slot input { min-width: 0; flex: 1; }
     #titleCard { max-width: 100%; padding: .55rem 1rem; background: #07050DCC; border-radius: .75rem; }
@@ -743,12 +748,14 @@
         <path d="M2 2 L16 14 L27 11 L44 23" stroke="#9984DC" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
         <path d="M16 14 L12 29 L20 43" stroke="#E8DEFF" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
-      <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
         <div class="flex items-center gap-2 min-w-0">
           <h2 class="text-xs sm:text-sm font-bold text-white uppercase tracking-wide truncate">Active Playlist</h2>
           <span id="countQueued" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-mono font-bold">0</span>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="btnOnePerUser" type="button" aria-pressed="true" data-state="on" title="1-Track Limit is ON — each requester gets one waiting track; their next request is accepted once theirs is Now Playing" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">1-Track Limit: ON</button>
+          <span id="hygieneTossCount" class="runtime-pill" title="Requests tossed this session: duplicates and extra tracks over the 1-Track Limit">Tossed: 0</span>
           <button type="button" class="hw-btn hw-btn-gold" id="btnCopyList" disabled>Copy List</button>
           <span id="queueLabel" class="text-[10px] uppercase font-semibold text-slate-400">Queue</span>
           <span id="playlistTotalRuntime" class="runtime-pill" aria-label="Total remaining queue runtime">0:00</span>
@@ -926,6 +933,8 @@
         autoPlaylistPlayed: 'aiu_auto_playlist_played_v1',
         autoSyncSuno: 'aiu_suno_autosync_v1',
         publicOnlySuno: 'aiu_suno_public_only_v1',
+        // Not in RESET_KEYS: the 1-Track Limit choice survives a deck Reset.
+        onePerUser: 'aiu_hygiene_one_per_user_v1',
         syncMeta: 'aiu_sync_meta',
         writes: 'aiu_kv_writes'
       };
@@ -1026,6 +1035,14 @@
       let autoPlaylistPlayed = true; // Auto-Add on Played (default ON).
       let autoSyncSuno = true; // Auto-Sync newly added Suno tracks to suno.com playlist (default ON).
       let publicOnlySuno = true; // Unpublished Vault Shield (default ON): only published Suno songs reach the suno.com playlist.
+      // v6.1.3 playlist hygiene.
+      let onePerUser = true; // 1-Track Limit (default ON): one waiting track per requester until theirs is Now Playing.
+      const sessionPlayedUuids = new Set(); // "Tonight": songs that turned Played since this page booted. Boot-time Played history is never added.
+      const hygienePlayedSeen = new Set(); // Row ids already counted as Played (boot history included), so each row is noted once.
+      const hygieneTossedIds = new Set(); // Capture / inbox ids already counted, so a retried ack never counts twice.
+      let hygieneBooted = false; // True once the boot load has been written back: from then on a new Played row is "tonight".
+      let hygieneTossed = 0; // "Tossed: N" for this session. Reset and New / Clear Playlist put it back to 0.
+      let hygieneEpoch = {}; // One token per night (replaced on every such restart), so a toss whose Worker call returns afterwards is not counted into the new night.
       function emptySunoSyncState() {
         return { playlistId: '', playlistName: '', rawInput: '', autoCreated: false, syncedByPlaylist: {} };
       }
@@ -1132,6 +1149,22 @@
         btn.title = publicOnlySuno
           ? 'Unpublished Vault Shield is ON — only published (public) Suno songs are sent to your suno.com playlist; unpublished WIPs and trashed songs are blocked'
           : 'Unpublished Vault Shield is OFF — unpublished Suno songs can be sent to your suno.com playlist (trashed songs are still blocked)';
+      }
+
+      function syncOnePerUserToggle() {
+        const btn = document.getElementById('btnOnePerUser');
+        if (!btn) return;
+        btn.textContent = '1-Track Limit: ' + (onePerUser ? 'ON' : 'OFF');
+        btn.setAttribute('aria-pressed', onePerUser ? 'true' : 'false');
+        btn.dataset.state = onePerUser ? 'on' : 'off';
+        btn.title = onePerUser
+          ? '1-Track Limit is ON — each requester gets one waiting track; their next request is accepted once theirs is Now Playing'
+          : '1-Track Limit is OFF — a requester can have several tracks waiting (duplicate songs are still tossed)';
+      }
+
+      function renderHygieneTossCount() {
+        const el = document.getElementById('hygieneTossCount');
+        if (el) el.textContent = 'Tossed: ' + hygieneTossed;
       }
 
       function ensureWorkerDefault() {
@@ -1555,6 +1588,7 @@
         if (typeof t.audioUrl !== 'string' || !/^https:\/\//.test(t.audioUrl) || /\/api\/forbidden/i.test(t.audioUrl)) delete t.audioUrl;
         else t.audioUrl = t.audioUrl.slice(0, 2000);
         t.resolving = false;
+        delete t.soloPaste;
         return t;
       }
 
@@ -1609,6 +1643,9 @@
         syncAutoSyncSunoToggle();
         publicOnlySuno = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.publicOnlySuno));
         syncPublicOnlySunoToggle();
+        onePerUser = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.onePerUser));
+        syncOnePerUserToggle();
+        renderHygieneTossCount();
         loadSunoSyncState();
         loadPartyPlaylist();
         try {
@@ -1623,6 +1660,7 @@
         // Arm Pre-cue before anything is written, so a sync round-trip cannot
         // store the audible song as the thing that plays next.
         Slots.seal(state);
+        noteSessionPlayed();
         try {
           localStorage.setItem(
             STORAGE_KEY,
@@ -2018,10 +2056,27 @@
 
       // ---------- Resolution ----------
 
+      // Returns false when the row was tossed (v6.1.3): a queued short link that turns out to be a song
+      // already on the active deck or in tonight's set never becomes a second copy of it.
       function applyResolved(track, res) {
         if (res.uuid) {
+          // Queued rows, and failed rows being retried (they are about to be queued again). A row whose
+          // Track URL the host re-pointed by hand is the host's call, like a replay: tonight's set does not
+          // stop it. A copy that is already playing or queued still does.
+          if (isShortId(track.songUuid) && (track.status === 'queued' || track.status === 'failed') && state.tracks.indexOf(track) !== -1) {
+            let dup = findHygieneDuplicate(res.uuid, track, { pending: false, replay: !!track.hostRelinked });
+            // Same rule as the paste box: a link the host pasted on its own, for a song from tonight's set
+            // that has no Played row left to replay it from, is their replay.
+            if (dup && dup.tonight && !dup.replayable && track.soloPaste) dup = findHygieneDuplicate(res.uuid, track, { pending: false, replay: true });
+            if (dup) {
+              tossResolvedDuplicate(track, res.uuid, dup);
+              return false;
+            }
+          }
           track.songUuid = res.uuid;
           track.originalUrl = 'https://suno.com/song/' + res.uuid;
+          delete track.hostRelinked;
+          delete track.soloPaste;
         }
         if (res.title && !track.hostOverride) {
           track.title = decodeEntities(res.title);
@@ -2042,6 +2097,7 @@
           track.lyrics = res.lyrics.slice(0, 30000);
         }
         syncPartyPlaylistMetaFromTrack(track);
+        return true;
       }
 
       function needsMeta(track) {
@@ -2062,7 +2118,7 @@
         const cached = resolveCache['s:' + code];
         if (cached && typeof cached.uuid === 'string' && UUID_RE_FULL.test(cached.uuid)) {
           track.shortCode = code;
-          applyResolved(track, cached);
+          if (!applyResolved(track, cached)) return Promise.resolve(false);
           saveState();
           renderQueue();
           if (needsMeta(track)) fetchTitle(track);
@@ -2090,7 +2146,7 @@
             };
             saveCache();
             track.shortCode = code;
-            applyResolved(track, res);
+            if (!applyResolved(track, res)) return false;
             if (res.viaWorker) track.metaTried = true;
             saveState();
             renderQueue();
@@ -2216,6 +2272,180 @@
         if (t.status === 'playing') return 'Now Playing';
         if (t.status === 'precue' || (state.preCue && t.id === state.preCue.id)) return 'Up Next';
         return 'Active Playlist';
+      }
+
+      // ---------- Playlist hygiene (v6.1.3): 1-Track Limit, tonight's Played ledger, 3-layer duplicate check ----------
+
+      // Who a request belongs to: the Worker's owner key, else the submitter's name; trimmed, leading @
+      // removed, spaces collapsed, lower-cased. '' means nobody in particular: a host paste carries no
+      // name, and Discord / Guest / Host intake are stand-in names shared by many people.
+      function hygieneOwnerKey(x) {
+        const raw = x && typeof x === 'object' ? (x.owner || x.submittedBy) : x;
+        const key = String(raw || '').trim().replace(/^@+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return key === 'discord' || key === 'guest' || key === 'host intake' ? '' : key;
+      }
+
+      // 1-Track Limit: does this requester already have a track waiting? Up Next, queued rows, Discord
+      // captures and Worker inbox items count. The row that is Now Playing does not, so their next
+      // request is accepted the moment theirs starts. exceptId is the capture / inbox item being judged
+      // (a Worker item's own row carries the same id). opts.pending === false looks at the deck only;
+      // opts.inbox === false leaves the Worker inbox out (the poll sweep keeps its own running list).
+      function hasWaitingSlot(key, exceptId, opts) {
+        if (!onePerUser || !key) return false;
+        const npId = state.nowPlaying ? state.nowPlaying.id : null;
+        // A copy the host queued again from Played (hostReplay) is the host's track, not the requester's.
+        const mine = function (x) { return !!x && !x.hostReplay && x.id !== exceptId && hygieneOwnerKey(x) === key; };
+        // Up Next is judged through its row: the snapshot carries neither the owner key nor the replay flag.
+        const cue = state.preCue ? (findTrack(state.preCue.id) || state.preCue) : null;
+        if (cue && cue.id !== npId && mine(cue)) return true;
+        if (state.tracks.some(function (t) { return !!t && t.status === 'queued' && t.id !== npId && mine(t); })) return true;
+        if (opts && opts.pending === false) return false;
+        if (v6.captures.some(mine)) return true;
+        return !(opts && opts.inbox === false) && v6InboxWaiting().some(mine);
+      }
+
+      // Worker inbox items that are still only waiting. One that already has its row on this deck (only its
+      // acknowledgement is outstanding, after a publish that failed) is spoken for by that row.
+      function v6InboxWaiting() {
+        return v6.inbox.filter(function (x) {
+          return !!x && !state.tracks.some(function (t) { return !!t && t.id === x.id; });
+        });
+      }
+
+      // Called from saveState(), so every way a row turns Played is covered (Play Next, Auto-Next, Stop).
+      // Rows that are already Played when the page boots are history and are only marked as seen. A row
+      // that turns Played after boot adds its song to sessionPlayedUuids, once.
+      function noteSessionPlayed() {
+        state.tracks.forEach(function (t) {
+          if (!t || t.status !== 'played' || hygienePlayedSeen.has(t.id)) return;
+          hygienePlayedSeen.add(t.id);
+          if (!hygieneBooted) return;
+          if (t.songUuid) sessionPlayedUuids.add(t.songUuid);
+          if (t.shortCode) sessionPlayedUuids.add('short-' + t.shortCode);
+        });
+      }
+
+      // Is this song already in the set? Three layers:
+      //   1. the active deck: Now Playing, Up Next, queued or playing rows;
+      //   2. tonight: Party Playlist and every song that turned Played since the page booted
+      //      (skipped for opts.replay, the host's own "+ Queue again");
+      //   3. requests still waiting: Discord captures and the Worker inbox
+      //      (opts.pending === false skips both, opts.inbox === false skips the inbox only).
+      // `except` is the row / capture / inbox item being judged, matched by id, so nothing is its own
+      // duplicate. A short link is also checked under the song ID it is already known to resolve to.
+      // Returns { title, where } (where reads after "Already ") or null. A match in tonight's set also
+      // carries tonight: true and replayable (its Played row is still there for "+ Queue again").
+      function findHygieneDuplicate(songUuid, except, opts) {
+        if (!songUuid) return null;
+        if (UUID_RE_FULL.test(songUuid)) songUuid = songUuid.toLowerCase();
+        opts = opts || {};
+        const exceptId = except && except.id ? except.id : null;
+        let known = null;
+        if (isShortId(songUuid)) {
+          const cached = resolveCache['s:' + songUuid.slice(6)];
+          if (cached && typeof cached.uuid === 'string' && UUID_RE_FULL.test(cached.uuid)) known = cached.uuid.toLowerCase();
+        }
+        const same = function (x) {
+          return !!x && x.id !== exceptId && (sameSong(x, songUuid) || (!!known && sameSong(x, known)));
+        };
+        const np = state.nowPlaying;
+        if (same(np)) return { title: np.title, where: 'Now Playing' };
+        const cue = state.preCue;
+        if (same(cue)) return { title: cue.title, where: 'Up Next' };
+        const row = state.tracks.find(function (t) {
+          return !!t && (t.status === 'queued' || t.status === 'playing') && same(t);
+        });
+        if (row) return { title: row.title, where: row.status === 'playing' ? 'Now Playing' : (cue && cue.id === row.id ? 'Up Next' : 'in Active Playlist') };
+        if (!opts.replay) {
+          const entry = partyPlaylist.find(same);
+          const inLedger = sessionPlayedUuids.has(songUuid) || (!!known && sessionPlayedUuids.has(known));
+          if (entry || inLedger) {
+            // replayable: a Played row is still there, so "+ Queue again" can bring the song back.
+            const played = state.tracks.find(function (t) {
+              return !!t && t.status === 'played' && (sameSong(t, songUuid) || (!!known && sameSong(t, known)));
+            });
+            return entry
+              ? { title: entry.title, where: 'in Party Playlist', tonight: true, replayable: !!played }
+              : { title: played ? played.title : 'this song', where: 'played tonight', tonight: true, replayable: !!played };
+          }
+        }
+        if (opts.pending !== false) {
+          const cap = v6.captures.find(same);
+          if (cap) return { title: cap.title, where: 'waiting in Bot Inbox' };
+          if (opts.inbox !== false) {
+            const item = v6InboxWaiting().find(same);
+            if (item) return { title: item.title || 'Untitled', where: 'waiting in Bot Inbox' };
+          }
+        }
+        return null;
+      }
+
+      // One request tossed. `id` (a capture or inbox id) makes a retried ack count only once.
+      function hygieneToss(id) {
+        if (id) {
+          if (hygieneTossedIds.has(id)) return false;
+          hygieneTossedIds.add(id);
+        }
+        hygieneTossed += 1;
+        renderHygieneTossCount();
+        return true;
+      }
+
+      // Reset and New / Clear Playlist start a new night: tonight's Played ledger and the toss count go.
+      // The snapshot lets the Clear Playlist Undo put them back.
+      function resetHygieneSession() {
+        const snap = { played: Array.from(sessionPlayedUuids), ids: Array.from(hygieneTossedIds), tossed: hygieneTossed, epoch: hygieneEpoch };
+        hygieneEpoch = {};
+        sessionPlayedUuids.clear();
+        hygieneTossedIds.clear();
+        hygieneTossed = 0;
+        renderHygieneTossCount();
+        return snap;
+      }
+
+      function restoreHygieneSession(snap) {
+        if (!snap) return;
+        snap.played.forEach(function (u) { sessionPlayedUuids.add(u); });
+        snap.ids.forEach(function (id) { hygieneTossedIds.add(id); });
+        hygieneTossed += snap.tossed;
+        hygieneEpoch = snap.epoch; // the old night is back: a toss of that night that is still on its way counts again
+        renderHygieneTossCount();
+      }
+
+      // A Party Playlist entry captured while its row was still a short link follows the song that link
+      // turned out to be: dropped when that song already has an entry, resolved in place otherwise.
+      function resolvePartyShortEntry(code, uuid) {
+        const idx = partyPlaylist.findIndex(function (e) {
+          return !!e && !e.clipId && (e.shortCode === code || e.key === 'https://suno.com/s/' + code);
+        });
+        if (idx === -1) return;
+        if (partyPlaylist.some(function (e, i) { return !!e && i !== idx && e.key === uuid; })) {
+          partyPlaylist.splice(idx, 1);
+        } else {
+          const e = partyPlaylist[idx];
+          e.key = e.songUuid = e.clipId = uuid;
+          e.url = e.originalUrl = e.canonicalUrl = 'https://suno.com/song/' + uuid;
+          e.shortCode = code;
+        }
+        savePartyPlaylist();
+        renderPartyPlaylist();
+      }
+
+      // Drops a queued short-link row that resolved to a song already in the set. Only the row and the
+      // lists change: the playing embed, YouTube frame, <audio> and the transport bar are not touched.
+      function tossResolvedDuplicate(track, uuid, dup) {
+        const code = track.songUuid.slice(6);
+        const at = state.tracks.indexOf(track);
+        if (at !== -1) state.tracks.splice(at, 1);
+        track.resolving = false;
+        track.hygieneTossed = true;
+        if (state.preCue && state.preCue.id === track.id) state.preCue = null;
+        resolvePartyShortEntry(code, uuid);
+        saveState();
+        renderQueue();
+        if (v6.live) v6Publish();
+        hygieneToss();
+        setStatus('Tossed duplicate short link: already ' + dup.where + ' — ' + dup.title, 'warn');
       }
 
       // ---------- Player: Suno's embed is the default. Direct audio only if STREAM_ENABLED. ----------
@@ -3235,6 +3465,7 @@
         const leavingId = (state.nowPlaying && state.nowPlaying.id) || player.trackId || null;
         const tried = {};
         let skipped = 0;
+        let tossed = 0;
         let next;
         while (true) {
           Slots.seal(state);
@@ -3253,20 +3484,28 @@
           }));
           if (ok) {
             if (leavingId && state.nowPlaying && state.nowPlaying.id === leavingId) continue;
-            if (skipped) setStatus('Playing: ' + next.title + ' (skipped ' + skipped + ' failed)', 'warn');
-            else if (opts.auto) setStatus('Auto-next: ' + next.title, 'info');
-            else setStatus('Play Next: ' + next.title, 'info');
+            const tossNote = tossed ? ' · tossed ' + tossed + ' duplicate short link' + (tossed > 1 ? 's' : '') : '';
+            if (skipped) setStatus('Playing: ' + next.title + ' (skipped ' + skipped + ' failed)' + tossNote, 'warn');
+            else if (opts.auto) setStatus('Auto-next: ' + next.title + tossNote, tossed ? 'warn' : 'info');
+            else setStatus('Play Next: ' + next.title + tossNote, tossed ? 'warn' : 'info');
             return;
           }
           if (opts.auto && (!autoAdvance || player.embedHold)) return;
+          // A short link tossed as a duplicate while it resolved is gone, not failed: go on to the next row.
+          if (next.hygieneTossed) {
+            tossed += 1;
+            continue;
+          }
           skipped += 1;
           state.preCue = null;
           if (next.status === 'queued') break;
         }
+        const tossedLast = tossed > 1 ? tossed + ' duplicate short links were tossed — ' : tossed ? 'Up Next was a duplicate short link and was tossed — ' : '';
+        const tossedToo = tossed ? ' · tossed ' + tossed + ' duplicate short link' + (tossed > 1 ? 's' : '') : '';
         if (state.nowPlaying) {
-          setStatus(skipped ? 'No playable links left — current song keeps playing' : 'Playlist is empty — current song keeps playing', 'warn');
+          setStatus(skipped ? 'No playable links left — current song keeps playing' + tossedToo : tossedLast ? tossedLast + 'nothing else is queued, current song keeps playing' : 'Playlist is empty — current song keeps playing', 'warn');
         } else {
-          setStatus('Playlist is empty — add a link or title first', 'warn');
+          setStatus(tossedLast ? tossedLast + 'add a link or title first' : 'Playlist is empty — add a link or title first', 'warn');
           state.activeTab = 'incoming';
           renderQueue();
         }
@@ -3605,6 +3844,7 @@
           return Promise.resolve(true);
         }
         return resolveShortTrack(track, 'bg').then(function (ok) {
+          if (state.tracks.indexOf(track) === -1) return false; // tossed as a duplicate while it resolved, or removed
           if (ok && track.status === 'failed') {
             track.status = 'queued';
             setStatus('Resolved: ' + track.title + ' — back in Active Playlist', 'info');
@@ -3656,6 +3896,13 @@
             setStatus('Queue is full (' + MAX_QUEUE_TRACKS + ' songs) — remove some first', 'error');
             return;
           }
+          // A replay is the host's own call, so tonight's Played ledger and the Party Playlist do not
+          // block it. A copy that is already playing, queued or waiting in the Bot Inbox still does.
+          const again = findHygieneDuplicate(track.songUuid, null, { replay: true });
+          if (again) {
+            setStatus('Already ' + again.where + ': ' + again.title, 'warn');
+            return;
+          }
           const ttype = trackTypeOf(track);
           const copy = {
             id: newTrackId(),
@@ -3671,7 +3918,9 @@
             durationSeconds: typeof track.durationSeconds === 'number' && Number.isFinite(track.durationSeconds) && track.durationSeconds > 0 ? track.durationSeconds : null,
             coverUrl: track.coverUrl || null,
             submittedBy: track.submittedBy || null,
-            blurb: track.blurb || null
+            blurb: track.blurb || null,
+            // The requester's name stays on the row, but this copy is the host's: it does not use up their 1-Track Limit slot.
+            hostReplay: true
           };
           if (ttype === 'placeholder') copy.songUuid = 'placeholder-' + copy.id;
           state.tracks.push(copy);
@@ -3767,6 +4016,8 @@
         const addedYouTube = [];
         const dupes = [];
         let full = 0;
+        let replays = 0;
+        const linkCount = parsed.items.filter(function (item) { return item.kind !== 'placeholder'; }).length;
 
         parsed.items.forEach(function (item) {
           if (item.kind === 'placeholder') {
@@ -3782,7 +4033,15 @@
             const cached = resolveCache['s:' + knownUuid.slice(6)];
             if (cached && cached.uuid) knownUuid = cached.uuid;
           }
-          const dup = findActiveDuplicate(item.songUuid) || (knownUuid !== item.songUuid ? findActiveDuplicate(knownUuid) : null);
+          // v6.1.3: active deck, tonight's set (Party Playlist + Played since boot) and the Bot Inbox.
+          let dup = findHygieneDuplicate(item.songUuid);
+          // A song from tonight's set whose Played row is gone has no "+ Queue again" to bring it back, so a
+          // link the host pastes on its own is taken as their replay. In a longer paste it is still skipped.
+          let replay = false;
+          if (dup && dup.tonight && !dup.replayable && linkCount === 1) {
+            dup = findHygieneDuplicate(item.songUuid, null, { replay: true });
+            replay = !dup;
+          }
           if (dup) {
             dupes.push(dup);
             return;
@@ -3791,6 +4050,7 @@
             full += 1;
             return;
           }
+          if (replay) replays += 1;
           // A failed copy of the same link is replaced by this fresh submission.
           state.tracks = state.tracks.filter(function (t) {
             return !(t.status === 'failed' && (sameSong(t, item.songUuid) || sameSong(t, knownUuid)));
@@ -3823,6 +4083,8 @@
               status: 'queued',
               resolving: false
             };
+            // Remembered until the short link resolves: see applyResolved.
+            if (linkCount === 1 && isShortId(item.songUuid)) t.soloPaste = true;
             state.tracks.push(t);
             addedSuno.push(t);
           }
@@ -3835,10 +4097,15 @@
 
         const totalAdded = cards + addedSuno.length + addedYouTube.length;
         const parts = [];
-        if (totalAdded) parts.push('Added ' + totalAdded + ' track(s) to Active Playlist');
+        if (totalAdded) parts.push('Added ' + totalAdded + ' track(s) to Active Playlist' + (replays ? ' (a replay from tonight\'s set)' : ''));
         let msg = parts.join(' · ');
         if (dupes.length) {
-          msg += (msg ? ' · ' : '') + 'Already ' + whereIs(dupes[0]) + ': ' + dupes[0].title + (dupes.length > 1 ? ' (+' + (dupes.length - 1) + ' more)' : '');
+          msg += (msg ? ' · ' : '') + 'Already ' + dupes[0].where + ': ' + dupes[0].title + (dupes.length > 1 ? ' (+' + (dupes.length - 1) + ' more)' : '');
+          if (dupes[0].tonight) {
+            msg += dupes[0].replayable
+              ? ' — use + Queue again in the Played drawer to replay it'
+              : ' — paste that link on its own to replay it';
+          }
         }
         if (full) msg += (msg ? ' · ' : '') + 'Queue is full (' + MAX_QUEUE_TRACKS + ' songs) — ' + full + ' not added';
         const skipped = parsed.rejected.playlist + parsed.rejected.other;
@@ -3850,6 +4117,7 @@
           if (isShortId(t.songUuid)) {
             resolveShortTrack(t, 'bg').then(function (ok) {
               if (state.tracks.indexOf(t) === -1) return;
+              if (!ok) delete t.soloPaste; // the replay pass belongs to this paste, not to a retry later on
               if (ok) {
                 const dup = findActiveDuplicate(t.songUuid, t);
                 if (dup && t.status === 'queued') {
@@ -4347,12 +4615,24 @@
         // blank-target sync starts a fresh dated playlist instead of reusing the old one.
         notifySunoBridgeCleared('clear');
         sunoBridgeRuntime.blocked = {};
+        // New / Clear starts a new night for hygiene too: tonight's Played ledger and the toss count go
+        // back to empty. Undo puts them back.
+        const hygieneSnap = resetHygieneSession();
         if (!hadTracks && !hadTarget) {
           lsSet(PARTY_PLAYLIST_KEY, null);
           lsSet(SUNO_SYNC_KEY, null);
           syncExportSetlistButton();
           renderPartyPlaylist();
-          showToast('Party Playlist is already empty', 'info');
+          const hadHygiene = hygieneSnap.played.length > 0 || hygieneSnap.tossed > 0;
+          showToast(hadHygiene
+            ? 'Party Playlist is already empty · cleared tonight\'s played-songs list and Tossed count'
+            : 'Party Playlist is already empty', 'info');
+          if (hadHygiene) {
+            offerUndo('Cleared tonight\'s played-songs list and Tossed count', function () {
+              restoreHygieneSession(hygieneSnap);
+              setStatus('Restored tonight\'s played-songs list and Tossed count', 'info');
+            });
+          }
           return;
         }
         const removed = partyPlaylist.slice();
@@ -4372,6 +4652,7 @@
             }
           });
           sunoSyncState = prevSyncSnapshot;
+          restoreHygieneSession(hygieneSnap);
           if (inp) inp.value = sunoSyncState.rawInput || (sunoSyncState.playlistId ? 'https://suno.com/playlist/' + sunoSyncState.playlistId : '');
           saveSunoSyncState();
           savePartyPlaylist();
@@ -5191,6 +5472,9 @@
         state.lastMountedUuid = null;
         state.activeTab = 'played';
         partyPlaylist = [];
+        // A new night: tonight's Played ledger and the toss count start over. The 1-Track Limit setting stays.
+        resetHygieneSession();
+        hygienePlayedSeen.clear();
         sunoSyncState = emptySunoSyncState();
         notifySunoBridgeCleared('reset');
         clearTimeout(sunoBridgeRuntime.safetyTimer);
@@ -5222,7 +5506,7 @@
       // v6 broadcast extensions: single authoritative host; stage is display-only.
       const B = window.AiuBroadcast;
       const stageChannel = B.channel();
-      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
+      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
       const $v6 = id => document.getElementById(id);
       function v6Clock() {
         if (!state.nowPlaying || !player.mode || player.embedEnded) return {seconds:0,running:false,idle:!player.mode,ended:!!player.embedEnded};
@@ -5323,13 +5607,14 @@
 
       // One Suno or YouTube link -> a queued row, the same way the paste box builds it.
       // `seed` carries what is already known (playlist expansion, inbox item) so no lookup is needed for it.
-      function v6AddLink(link, seed) {
+      // `hygiene` narrows the duplicate check for an inbox approval: { except: the item itself, pending: false }.
+      function v6AddLink(link, seed, hygiene) {
         const parsed = parseAllSunoSubmissions(String(link || ''));
         if (parsed.items.length !== 1) throw Error('Not a single Suno or YouTube song link');
         const item = parsed.items[0];
         seed = seed || {};
-        const dup = findActiveDuplicate(item.songUuid);
-        if (dup) throw Error('Already ' + whereIs(dup) + ': ' + dup.title);
+        const dup = findHygieneDuplicate(item.songUuid, hygiene && hygiene.except, hygiene);
+        if (dup) throw Error('Already ' + dup.where + ': ' + dup.title);
         if (activeCount() >= MAX_QUEUE_TRACKS) throw Error('Queue full');
         const yt = item.kind === 'youtube';
         const title = typeof seed.title === 'string' && seed.title.trim() ? decodeEntities(seed.title).slice(0, 600) : '';
@@ -5370,18 +5655,32 @@
         v6InboxRender();
         try {
           let row = null;
+          let tossed = '';
+          const epoch = hygieneEpoch;
           if (action !== 'reject') {
             const isYt = YT_ID_RE.test(item.songUuid || '');
             if (!isYt && !UUID_RE_FULL.test(item.songUuid || '') && !SHORT_ID_RE.test(item.songUuid || '')) throw Error('Invalid submission song ID');
             row = item.local ? null : state.tracks.find(t => t.id === item.id);
             if (!row) {
-              const link = item.originalUrl || (isYt ? 'https://www.youtube.com/watch?v=' + item.songUuid.slice(3) : 'https://suno.com/song/' + item.songUuid);
-              row = v6AddLink(link, item.local ? Object.assign({}, item, { id: null }) : Object.assign({}, item, { subId: item.id }));
+              // v6.1.3: a request whose song is already on the deck or in tonight's set, or whose requester
+              // already has a track waiting on the deck, is tossed here: removed and acknowledged below,
+              // never left behind in the inbox. Other requests that are still only waiting do not count,
+              // so whichever of them is approved first is the one that gets in.
+              const who = item.submittedBy || 'Guest';
+              const dup = findHygieneDuplicate(item.songUuid, item, { pending: false });
+              if (dup) tossed = 'Tossed duplicate from ' + who + ': already ' + dup.where + ' — ' + dup.title;
+              else if (hasWaitingSlot(hygieneOwnerKey(item), item.id, { pending: false })) tossed = 'Tossed extra request from ' + who + ' (' + (item.title || 'Untitled') + '): 1-Track Limit, one waiting track each';
             }
-            if (action === 'next') swapToUpNext(row.id);
-            saveState();
-            renderQueue();
-            v6Lookup(row);
+            if (!tossed) {
+              if (!row) {
+                const link = item.originalUrl || (isYt ? 'https://www.youtube.com/watch?v=' + item.songUuid.slice(3) : 'https://suno.com/song/' + item.songUuid);
+                row = v6AddLink(link, item.local ? Object.assign({}, item, { id: null }) : Object.assign({}, item, { subId: item.id }), { except: item, pending: false });
+              }
+              if (action === 'next') swapToUpNext(row.id);
+              saveState();
+              renderQueue();
+              v6Lookup(row);
+            }
           }
           if (item.local) {
             v6.captures = v6.captures.filter(x => x.id !== item.id);
@@ -5391,12 +5690,37 @@
             await B.request(workerBase(), '/inbox/ack', hostKey(), { ids: [item.id], withdrawn: [] });
             v6.inbox = v6.inbox.filter(x => x.id !== item.id);
           }
-          $v6('v6InboxStatus').textContent = action === 'reject' ? 'Rejected' : 'Accepted into set';
+          if (tossed && epoch === hygieneEpoch) hygieneToss(item.id);
+          $v6('v6InboxStatus').textContent = tossed || (action === 'reject' ? 'Rejected' : 'Accepted into set');
         } catch (e) {
           $v6('v6InboxStatus').textContent = e.message;
         } finally {
           v6.busy = false;
           v6InboxRender();
+          v6AfterBusy();
+        }
+      }
+
+      // Auto-Approve for Discord captures. A capture that arrives while the inbox is busy (a poll or
+      // another approval in flight) used to stay behind; it is taken in here as soon as that work ends.
+      // One at a time, never while busy, each capture tried once per pass.
+      function v6AfterBusy() {
+        if (!v6.busy && v6.captures.length && $v6('v6AutoApprove').checked) v6DrainCaptures();
+      }
+      async function v6DrainCaptures() {
+        if (v6.draining) return;
+        v6.draining = true;
+        try {
+          const tried = new Set();
+          for (;;) {
+            if (v6.busy || !$v6('v6AutoApprove').checked) break;
+            const cap = v6.captures.find(c => !tried.has(c.id));
+            if (!cap) break;
+            tried.add(cap.id);
+            await v6InboxAction(cap, 'approve');
+          }
+        } finally {
+          v6.draining = false;
         }
       }
 
@@ -5445,13 +5769,22 @@
       function v6Capture(data) {
         const cap = v6CleanCapture(data);
         if (!cap) return false;
-        if (v6.captures.some(c => c.songUuid === cap.songUuid) || v6.inbox.some(i => i.songUuid === cap.songUuid) || findActiveDuplicate(cap.songUuid)) return false;
+        // v6.1.3: a song that is already on the deck, in tonight's set or waiting in the inbox is tossed, and
+        // so is a second link from someone who still has a track waiting (1-Track Limit).
+        const dup = findHygieneDuplicate(cap.songUuid);
+        if (dup || hasWaitingSlot(hygieneOwnerKey(cap))) {
+          hygieneToss();
+          $v6('v6InboxStatus').textContent = dup
+            ? 'Tossed duplicate from ' + cap.submittedBy + ': already ' + dup.where + ' — ' + dup.title
+            : 'Tossed extra link from ' + cap.submittedBy + ' (' + cap.title + '): 1-Track Limit, one waiting track each';
+          return false;
+        }
         v6.captures.push(cap);
         if (v6.captures.length > MAX_CAPTURES) v6.captures.shift();
         v6SaveCaptures();
         v6InboxRender();
         $v6('v6InboxStatus').textContent = 'Discord: new link from ' + cap.submittedBy;
-        if ($v6('v6AutoApprove').checked) v6InboxAction(cap, 'approve');
+        v6AfterBusy();
         return true;
       }
       // Deck Reset also clears captures that were never approved.
@@ -5478,11 +5811,10 @@
           v6.inboxPolls += 1;
           const quick = full !== true && v6.inboxSynced && v6.inboxPolls % 15 !== 0;
           const d = await B.request(workerBase(), '/inbox' + (quick ? '?since=' + v6.inboxMarker : ''), hostKey());
-          if (!d.skipped) {
-            v6.inbox = Array.isArray(d.items) ? d.items : [];
-            v6.inboxSynced = true;
-          }
-          if (Number(d.marker) >= 0) v6.inboxMarker = Number(d.marker) || 0;
+          // Disconnected while the answer was on its way: judge nothing and write nothing to the Worker.
+          if (!v6.live) return;
+          // Take-backs first: a guest who takes a waiting song back and sends another one before this poll
+          // must have the old row gone before the new request is judged, or it would be tossed as their second.
           const withdrawn = d.withdrawn || [], done = [];
           for (const w of withdrawn) {
             const before = state.tracks.length;
@@ -5490,13 +5822,63 @@
             if (state.tracks.length !== before) { saveState(); renderQueue(); }
             if (w.wid) done.push(w.wid);
           }
+          let tossedNow = 0;
+          if (!d.skipped) {
+            // v6.1.3 sweep, oldest request first. Each one is checked against the deck, tonight's set,
+            // waiting Discord captures and the requests kept so far in this same pass. A duplicate song,
+            // or a second waiting track from one requester, is tossed and acknowledged in one batch.
+            const items = (Array.isArray(d.items) ? d.items : []).filter(x => x && typeof x.id === 'string')
+              .sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
+            if (v6.tossUnconfirmed.size) {
+              const present = new Set(items.map(x => x.id));
+              for (const [id, ep] of [...v6.tossUnconfirmed]) {
+                if (present.has(id)) continue; // still there: judged again below
+                v6.tossUnconfirmed.delete(id);
+                if (ep === hygieneEpoch && hygieneToss(id)) tossedNow += 1;
+              }
+            }
+            const keep = [], tossedIds = [], songs = new Set(), owners = new Set();
+            for (const item of items) {
+              // Already a row on this deck (only its acknowledgement is outstanding): the deck speaks for it.
+              if (state.tracks.some(t => t && t.id === item.id)) { keep.push(item); continue; }
+              const key = hygieneOwnerKey(item);
+              const dup = songs.has(item.songUuid) || !!findHygieneDuplicate(item.songUuid, item, { inbox: false });
+              const extra = !dup && onePerUser && !!key && (owners.has(key) || hasWaitingSlot(key, item.id, { inbox: false }));
+              if (dup || extra) { tossedIds.push(item.id); continue; }
+              keep.push(item);
+              if (item.songUuid) songs.add(item.songUuid);
+              if (key) owners.add(key);
+            }
+            v6.inbox = keep;
+            for (const x of keep) v6.tossUnconfirmed.delete(x.id);
+            // Tossed requests are counted only once the Worker has taken them out. Until then the list is
+            // not in step with the Worker: if the call fails, the next poll is a full one (and the marker
+            // below is not advanced), so they are judged again, and by then one of them may be welcome.
+            v6.inboxSynced = !tossedIds.length;
+            if (tossedIds.length) {
+              const epoch = hygieneEpoch;
+              try {
+                await B.request(workerBase(), '/inbox/ack', hostKey(), { ids: tossedIds, withdrawn: [] });
+              } catch (e) {
+                // The Worker may have taken them out although its answer was lost: the next full poll settles it.
+                for (const id of tossedIds) v6.tossUnconfirmed.set(id, epoch);
+                throw e;
+              }
+              for (const id of tossedIds) v6.tossUnconfirmed.delete(id);
+              // Only while this list is still the deck's inbox: a Disconnect in the meantime emptied it.
+              if (v6.live && v6.inbox === keep) v6.inboxSynced = true;
+              if (epoch === hygieneEpoch) for (const id of tossedIds) if (hygieneToss(id)) tossedNow += 1;
+            }
+          }
+          if (Number(d.marker) >= 0) v6.inboxMarker = Number(d.marker) || 0;
           if (done.length && await v6Publish()) await B.request(workerBase(), '/inbox/ack', hostKey(), { ids: [], withdrawn: done });
-          $v6('v6InboxStatus').textContent = v6.inbox.length + ' pending · synced';
+          $v6('v6InboxStatus').textContent = v6.inbox.length + ' pending · synced' + (tossedNow ? ' · tossed ' + tossedNow + ' (duplicate or over the 1-Track Limit)' : '');
         } catch (e) {
           $v6('v6InboxStatus').textContent = 'Inbox unavailable: ' + e.message;
         } finally {
           v6.busy = false;
           v6InboxRender();
+          v6AfterBusy();
         }
         if ($v6('v6AutoApprove').checked) {
           for (const item of [...v6.inbox]) {
@@ -5608,6 +5990,12 @@
             if (findActiveDuplicate(item.songUuid, track)) { setStatus('Track already queued', 'warn'); inp.value = track.originalUrl || ''; return; }
             track.songUuid = item.songUuid;
             track.originalUrl = item.originalUrl;
+            // The host re-pointed this row by hand: the short code it was added under no longer describes it.
+            // A short link typed here is judged when it resolves: tonight's set does not stop it (the host's
+            // call), a copy that is already playing or queued does.
+            delete track.shortCode;
+            if (isShortId(item.songUuid)) track.hostRelinked = true;
+            else delete track.hostRelinked;
             track.trackType = track.source = item.kind === 'youtube' ? 'youtube' : 'suno';
             track.youtubeId = item.youtubeId || undefined;
             track.coverUrl = null;
@@ -5741,6 +6129,8 @@
         $v6('v6OpenPlaylist').onclick = () => window.open(v6Link(), '_blank', 'noopener');
         $v6('v6Connect').onclick = v6Connect;
         $v6('v6RefreshInbox').onclick = () => v6PollInbox(true);
+        // Ticking Auto-Approve takes in the Discord captures that are already waiting.
+        $v6('v6AutoApprove').addEventListener('change', v6AfterBusy);
         $v6('v6Apply').onclick = v6ApplyEditorial;
         for (const [id, k] of [['v6Pace', 'pace'], ['v6Offset', 'offset']]) {
           $v6(id).addEventListener('input', () => { v6[k] = Number($v6(id).value) || 0; v6Broadcast(); });
@@ -5810,6 +6200,7 @@
         ensureWorkerDefault();
         loadState();
         saveState({ fromSync: true }); // write back the cleaned-up data right away
+        hygieneBooted = true; // every row that is Played right now is history; later ones are "tonight"
 
         document.addEventListener('pointerdown', noteUserGesture, true);
         document.addEventListener('keydown', noteUserGesture, true);
@@ -5964,6 +6355,14 @@
           setStatus(publicOnlySuno
             ? 'Vault Shield ON — only published Suno songs are sent to your suno.com playlist'
             : 'Vault Shield OFF — unpublished Suno songs can be sent to your suno.com playlist', publicOnlySuno ? 'info' : 'warn');
+        });
+        document.getElementById('btnOnePerUser').addEventListener('click', function () {
+          onePerUser = !onePerUser;
+          lsSet(SETTINGS.onePerUser, onePerUser ? 'on' : 'off');
+          syncOnePerUserToggle();
+          setStatus(onePerUser
+            ? '1-Track Limit ON — one waiting track each until theirs plays'
+            : '1-Track Limit OFF — several waiting tracks each; duplicates still tossed', 'info');
         });
         const targetSunoInput = document.getElementById('inputTargetSunoPlaylist');
         targetSunoInput.addEventListener('change', function () {
@@ -6165,6 +6564,12 @@
         autoPlaylistPlayed: function () { return autoPlaylistPlayed; },
         autoSyncSuno: function () { return autoSyncSuno; },
         publicOnlySuno: function () { return publicOnlySuno; },
+        onePerUser: function () { return onePerUser; },
+        hygieneTossed: function () { return hygieneTossed; },
+        sessionPlayedUuids: function () { return Array.from(sessionPlayedUuids); },
+        hygieneOwnerKey: hygieneOwnerKey,
+        hasWaitingSlot: hasWaitingSlot,
+        findHygieneDuplicate: findHygieneDuplicate,
         sunoBridgeSchema: SUNO_BRIDGE_SCHEMA,
         sunoBlockedClips: function () { return Object.assign({}, sunoBridgeRuntime.blocked); },
         sunoSyncState: function () { return JSON.parse(JSON.stringify(sunoSyncState)); },

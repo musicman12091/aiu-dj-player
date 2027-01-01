@@ -35,6 +35,8 @@ async function loadWorker(repo) {
   const SUNO = 'https://suno-fixture.invalid', API = 'https://suno-api-fixture.invalid', YT = 'https://yt-fixture.invalid';
   const env = { AIU_QUEUE_KV: kv, AIU_HOST_KEY: KEY, TEST_SUNO_ORIGIN: SUNO, TEST_SUNO_API_ORIGIN: API, TEST_YT_ORIGIN: YT, SUBMIT_GAP_SECONDS: '0' };
   const upstream = [];
+  // suno.com/s/<code> -> song uuid. A test adds entries here to make a short link resolvable; an unknown code is a 404.
+  const shortLinks = new Map();
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input && input.url ? input.url : input));
@@ -47,6 +49,9 @@ async function loadWorker(repo) {
       const clip = (id, i) => ({ id, title: 'Playlist song ' + i, display_name: 'List Artist', image_large_url: 'https://cdn2.suno.ai/image_large_' + id + '.jpeg', is_public: true, metadata: { duration: 120 + i, prompt: lyricsFor(id) } });
       return json({ id: PLAYLIST, name: 'Fixture Playlist', num_total_results: 3, playlist_clips: [...PLAYLIST_SONGS, PLAYLIST_REPEAT].map((id, i) => ({ clip: clip(id, i + 1) })) });
     }
+    // A short link answers the way Suno does: a redirect to the song page, which the Worker follows hop by hop.
+    const short = u.origin === SUNO && u.pathname.match(/^\/s\/([A-Za-z0-9_-]{4,32})$/);
+    if (short && shortLinks.has(short[1])) return new Response(null, { status: 302, headers: { Location: SUNO + '/song/' + shortLinks.get(short[1]) } });
     const hit = u.pathname.match(/\/(?:embed|song)\/([0-9a-f-]{36})/i);
     if (!hit) return new Response('not found', { status: 404 });
     const id = hit[1];
@@ -59,7 +64,7 @@ async function loadWorker(repo) {
     const res = await worker.fetch(new Request('https://worker.invalid' + path, body === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify(body) }), env, {});
     return { status: res.status, body: await res.json() };
   };
-  return { worker, env, kv, ops, call, upstream };
+  return { worker, env, kv, ops, call, upstream, shortLinks };
 }
 
 // Answers a Playwright route for *.workers.dev from the Worker above and records the call.
