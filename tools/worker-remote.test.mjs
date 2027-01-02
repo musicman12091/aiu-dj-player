@@ -53,10 +53,10 @@ const sample = () => ({
   lyricOffset: -2
 });
 
-test('health reports 3.7.0 and lists the /remote routes', async () => {
+test('health reports 3.8.0 and lists the /remote routes', async () => {
   const { call } = await rig();
   const h = await call('/health');
-  assert.equal(h.body.version, '3.7.0');
+  assert.equal(h.body.version, '3.8.0');
   for (const route of ['/remote/state', '/remote/cmd', '/remote/ack', '/inbox', '/queue', '/reset']) assert.ok(h.body.endpoints.includes(route), route);
   assert.equal(h.body.remoteProtected, true);
   assert.equal(h.body.maxRemoteStateBytes, 128 * 1024);

@@ -9,12 +9,61 @@
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const short = /^short-([a-z0-9_-]{4,32})$/i;
   const yt = /^yt-([a-z0-9_-]{11})$/i;
+  // SoundCloud identity: 'sc-' + lower('<artist>/<track>[/s-<token>]'); a short link is 'scshort-<code>' until resolved.
+  const sc = /^sc-[a-z0-9_-]{1,120}\/[a-z0-9_-]{1,200}(?:\/s-[a-z0-9]{1,60})?$/;
+  const scShort = /^scshort-[A-Za-z0-9_-]{4,40}$/;
+  const SC_RESERVED = ['discover', 'stream', 'you', 'search', 'upload', 'settings'];
+  const SC_LISTS = ['tracks', 'albums', 'likes', 'reposts', 'followers', 'following', 'popular-tracks', 'toptracks', 'comments'];
   function url(raw) { try { const u = new URL(raw); return u.protocol === 'https:' && !u.username && !u.password ? u.href : ''; } catch { return ''; } }
+  // One SoundCloud link. null: not a SoundCloud link at all. { rejected: 'playlist' | 'other' }: a set, a
+  // profile or a site page. Otherwise the row identity; utm_*, si and every other query parameter are dropped.
+  function parseSoundCloud(raw) {
+    let u;
+    try { const s = String(raw || '').trim(); u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); } catch { return null; }
+    const host = u.hostname.toLowerCase();
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (host === 'on.soundcloud.com' || host === 'soundcloud.app.goo.gl') {
+      if (parts.length !== 1 || !/^[A-Za-z0-9_-]{4,40}$/.test(parts[0])) return { rejected: 'other' };
+      return { kind: 'scshort', trackType: 'soundcloud', songUuid: 'scshort-' + parts[0], shortCode: parts[0], originalUrl: 'https://' + host + '/' + parts[0] };
+    }
+    if (!/^(?:www\.|m\.)?soundcloud\.com$/.test(host)) return null;
+    if (parts.length >= 2 && parts[1].toLowerCase() === 'sets') return { rejected: 'playlist' };
+    if (!parts.length || SC_RESERVED.includes(parts[0].toLowerCase())) return { rejected: 'other' };
+    const secret = u.searchParams.get('secret_token') || '';
+    const token = parts.length === 3 ? parts[2] : /^s-[A-Za-z0-9]{1,60}$/.test(secret) ? secret : '';
+    if (parts.length < 2 || parts.length > 3 || (parts.length === 3 && !/^s-[A-Za-z0-9]{1,60}$/.test(token))) return { rejected: 'other' };
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(parts[0]) || !/^[A-Za-z0-9_-]{1,200}$/.test(parts[1]) || SC_LISTS.includes(parts[1].toLowerCase())) return { rejected: 'other' };
+    const path = parts[0].toLowerCase() + '/' + parts[1].toLowerCase();
+    // The secret token of a private share link is case-sensitive in the URL; only the ID is lower-cased.
+    const link = 'https://soundcloud.com/' + path + (token ? '/' + token : '');
+    return { kind: 'soundcloud', trackType: 'soundcloud', songUuid: 'sc-' + (path + (token ? '/' + token : '')).toLowerCase(), originalUrl: link, soundcloudUrl: link };
+  }
+  // The link a SoundCloud row plays from: its stored URL when that still names the same track, else the ID's own path.
+  function soundCloudUrl(t) {
+    const id = String(t?.songUuid || '');
+    for (const raw of [t?.soundcloudUrl, t?.originalUrl, t?.canonicalUrl, t?.url]) {
+      const p = typeof raw === 'string' && raw ? parseSoundCloud(raw) : null;
+      if (p && p.songUuid === id) return p.originalUrl;
+    }
+    if (sc.test(id)) return 'https://soundcloud.com/' + id.slice(3);
+    if (scShort.test(id)) return 'https://on.soundcloud.com/' + id.slice(8);
+    return '';
+  }
+  // Last-resort title and artist: the words of the link itself ("my-cool-track" -> "My Cool Track").
+  function soundCloudSlug(id) {
+    const s = String(id || '');
+    if (scShort.test(s)) return { title: 'SoundCloud link · ' + s.slice(8), artist: 'SoundCloud' };
+    if (!sc.test(s)) return { title: 'SoundCloud track', artist: 'SoundCloud' };
+    const words = v => v.split(/[-_]+/).filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    const parts = s.slice(3).split('/');
+    return { title: words(parts[1]) || 'SoundCloud track', artist: words(parts[0]) || 'SoundCloud' };
+  }
   function songLink(t) {
     const id = String(t?.songUuid || '');
     if (uuid.test(id)) return 'https://suno.com/song/' + id;
     if (short.test(id)) return 'https://suno.com/s/' + id.slice(6);
     if (yt.test(id)) return 'https://www.youtube.com/watch?v=' + id.slice(3);
+    if (sc.test(id) || scShort.test(id)) return soundCloudUrl(t);
     return '';
   }
   function cover(t) {
@@ -41,6 +90,12 @@
     if (/^file-/.test(p.songUuid)) {
       const row = rows.find(r => r.id === p.id) || t;
       if (!row.hostOverride) p.title = 'Local audio';
+    }
+    // A private SoundCloud share link carries a secret '/s-<token>'. The public queue gets neither the
+    // token nor a link; the host deck, the stage and the phone remote keep the full link for playback.
+    if (sc.test(p.songUuid) && /\/s-[a-z0-9]+$/.test(p.songUuid)) {
+      p.songUuid = p.songUuid.replace(/\/s-[a-z0-9]+$/, '');
+      p.originalUrl = '';
     }
     return p;
   }
@@ -102,7 +157,7 @@
       const data = await r.json(); if (!r.ok || data.ok===false) throw Error(data.error || 'HTTP '+r.status); return data;
     } finally { clearTimeout(timer); }
   }
-  const api={rehearsal,CHANNEL,KEY,DEFAULT_WORKER,uuid,project,queue,snapshot,workerPayload,publicView,channel,read,listen,startTicker,workerBase,request,songLink,cover,url};
+  const api={rehearsal,CHANNEL,KEY,DEFAULT_WORKER,uuid,project,queue,snapshot,workerPayload,publicView,channel,read,listen,startTicker,workerBase,request,songLink,cover,url,sc,scShort,parseSoundCloud,soundCloudUrl,soundCloudSlug};
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.AiuBroadcast=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

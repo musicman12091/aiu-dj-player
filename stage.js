@@ -2,6 +2,7 @@
 const B = AiuBroadcast, $ = id => document.getElementById(id);
 const art=$('stageArt'), ytWrap=$('stageYoutubeWrap'), ytFrame=$('stageYoutubeFrame'), stageMain=document.querySelector('.stage-main'), statusEl=$('stageStatus'), titleEl=$('stageTitle'), artistEl=$('stageArtist'), lyrics=$('stageLyrics'), rail=$('stageNext');
 const YT_RE = /^yt-([a-z0-9_-]{11})$/i;
+const SC_RE = /^sc(?:short)?-/;
 let snapshot=null, lastSnapshotSig='', lastLyrics='', hasRealLyrics=false, lyricFontPx=0, lastQueue='', lastArt='', lastTrack='', stageYtKey='', stageYtPaused=false, stageYtLastElapsed=0;
 function setText(el, val) {
   if (!el) return false;
@@ -47,7 +48,9 @@ function unmountStageYt() {
 function syncStageYt(s) {
   const t = s.nowPlaying, clock = s.clock || {};
   const m = t && typeof t.songUuid === 'string' ? YT_RE.exec(t.songUuid) : null;
-  const wantVideo = !!(m && s.stageVideo !== false && !clock.idle);
+  // SoundCloud has no video: #stageYoutubeWrap stays hidden and #stageArt shows the track's cover.
+  const soundcloud = !!(t && typeof t.songUuid === 'string' && SC_RE.test(t.songUuid));
+  const wantVideo = !!(m && !soundcloud && s.stageVideo !== false && !clock.idle);
   if (!wantVideo) {
     unmountStageYt();
     return;

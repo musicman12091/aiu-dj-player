@@ -76,14 +76,25 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
       holdDeckAsset = false;
       while (heldRoutes.length) {
         const r = heldRoutes.shift();
+        if (r.request().resourceType() === 'script') { r.fulfill({ status: 200, contentType: 'text/javascript', body: '' }).catch(() => {}); continue; }
         r.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64') }).catch(() => {});
       }
     };
     await ctx.route('**/*', async (route) => {
       const u = new URL(route.request().url());
-      if (u.pathname === '/__hold_idle__' || (holdDeckAsset && u.pathname.endsWith('/castle-ice.webp'))) {
+      if (u.pathname === '/__hold_idle__' || (holdDeckAsset && (u.pathname.endsWith('/eclipse.webp') || u.pathname.endsWith('/castle-ice.webp')))) {
         heldRoutes.push(route);
         return;
+      }
+      // The pre-existing deck tab must stay uninjected until the held routes are released. Chromium runs
+      // document_idle content scripts 200 ms after DOMContentLoaded whether or not images are still
+      // loading (and since ECLIPSE the deck no longer fetches castle-ice.webp at all), so a held image
+      // cannot do it. A held parser-blocking script at the end of <body> keeps DOMContentLoaded itself
+      // from firing: every deck script has run, but the deck boots only on release.
+      if (holdDeckAsset && u.hostname === '127.0.0.1' && u.searchParams.get('preexisting') === '1') {
+        const res = await route.fetch();
+        const html = (await res.text()).replace('</body>', '<script src="https://hold.invalid/__hold_idle__"></script></body>');
+        return route.fulfill({ response: res, body: html });
       }
       // the extension's own pages and scripts, and the local deck, load for real
       if (u.protocol === 'chrome-extension:' || u.hostname === '127.0.0.1') return route.continue();
@@ -206,23 +217,34 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     // AND a fresh Host Deck tab where declarative document_idle content scripts have NOT injected yet
     // (exact state of pre-existing tabs / slow-loading Discord voice tabs where tabs.sendMessage fails).
     await popup.close();
+    // The first deck tab registered sw.js: with it still active, the next deck load would be answered by
+    // the service worker and never pass through the held routes.
+    await deck.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return;
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    });
     await deck.close();
     holdDeckAsset = true;
     deck = await ctx.newPage();
     deck.on('pageerror', (e) => errors.push(e.message));
-    await deck.goto(BASE + '?preexisting=1', { waitUntil: 'domcontentloaded' });
+    // 'commit': DOMContentLoaded is held back (see ctx.route), so the deck's scripts have run but it has not booted.
+    await deck.goto(BASE + '?preexisting=1', { waitUntil: 'commit' });
     await until(deck, () => !!window.__aiuDeck);
-    // Same as openDeck(): show the Bot Inbox tab so #v6InboxList innerText keeps its line breaks.
-    await deck.locator('[data-view=inbox]').waitFor({ state: 'visible', timeout: 15000 });
-    await deck.locator('[data-view=inbox]').click();
-    // 1-Track Limit OFF from here on: the voice-drawer check below needs both links of one author to reach the Bot Inbox.
-    await until(deck, () => {
-      const b = document.getElementById('btnOnePerUser');
-      if (b.getAttribute('aria-pressed') === 'true') b.click();
-      return b.getAttribute('aria-pressed') === 'false';
-    });
-    assert.deepEqual(await deck.evaluate(() => [document.getElementById('btnOnePerUser').getAttribute('aria-pressed'), document.getElementById('btnOnePerUser').textContent.trim(), localStorage.getItem('aiu_hygiene_one_per_user_v1')]),
-      ['false', '1-Track Limit: OFF', 'off']);
+    // Once the held routes are released and the deck has booted: the Bot Inbox view and 1-Track Limit OFF.
+    const bootHeldDeck = async () => {
+      // Same as openDeck(): show the Bot Inbox tab so #v6InboxList innerText keeps its line breaks.
+      await deck.locator('[data-view=inbox]').waitFor({ state: 'visible', timeout: 15000 });
+      await deck.locator('[data-view=inbox]').click();
+      // 1-Track Limit OFF from here on: the voice-drawer check below needs both links of one author to reach the Bot Inbox.
+      await until(deck, () => {
+        const b = document.getElementById('btnOnePerUser');
+        if (b.getAttribute('aria-pressed') === 'true') b.click();
+        return b.getAttribute('aria-pressed') === 'false';
+      });
+      assert.deepEqual(await deck.evaluate(() => [document.getElementById('btnOnePerUser').getAttribute('aria-pressed'), document.getElementById('btnOnePerUser').textContent.trim(), localStorage.getItem('aiu_hygiene_one_per_user_v1')]),
+        ['false', '1-Track Limit: OFF', 'off']);
+    };
 
     const preVoiceUrl = 'https://ptb.discord.com/channels/' + G + '/' + VOICE_CH + '/threads?voice=1&hold_idle=1#side-chat';
     await discord.goto(preVoiceUrl, { waitUntil: 'domcontentloaded' });
@@ -239,7 +261,8 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
       return { discordTabId: dTab.id, deckTabId: hTab.id, discordPing, deckPing };
     }, preVoiceUrl);
     assert.equal(preCheck.discordPing, 'uninjected', 'Discord tab starts with no content script listener');
-    assert.equal(preCheck.deckPing, 'uninjected', 'Host Deck tab starts with no content script listener');
+    assert.equal(preCheck.deckPing, 'uninjected', 'Host Deck tab starts with no content script listener (readyState ' + await deck.evaluate(() => document.readyState) + ', held routes ' + heldRoutes.length + ')');
+    assert.equal(await deck.evaluate(() => document.readyState), 'loading', 'the deck tab is still before DOMContentLoaded');
 
     // Open popup on the uninjected Discord voice-channel tab WITHOUT reloading discord or deck tabs:
     // popup.js catches tabs.sendMessage failure and auto-injects core.js + content-discord.js via chrome.scripting.executeScript!
@@ -251,8 +274,17 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     // Pressing Arm also auto-injects content-deck.js into the uninjected Host Deck tab!
     await popup.locator('#arm').click();
     await until(popup, () => /^ARMED/.test(document.querySelector('#state').textContent));
-    // Release held assets so declarative document_idle also fires — verifying idempotency (zero duplicate listeners)!
+    // Arm asked for content-deck.js in the deck tab (chrome.scripting.executeScript also waits for document
+    // idle, so it lands once the tab is released). Release held assets so declarative document_idle fires
+    // too — verifying idempotency (zero duplicate listeners), with no reload of either tab!
     releaseHeldRoutes();
+    await bootHeldDeck();
+    for (let i = 0; i < 50; i++) {
+      const ping = await sw.evaluate(async (id) => { try { await chrome.tabs.sendMessage(id, { type: 'AIU_DECK_PING' }); return 'injected'; } catch (e) { return 'uninjected'; } }, preCheck.deckTabId);
+      if (ping === 'injected') break;
+      assert.ok(i < 49, 'content-deck.js reaches the pre-existing Host Deck tab without a reload');
+      await sleep(100);
+    }
     await sleep(300);
 
     // Post into the Voice Channel right-side chat drawer (outside <main>) using data-list-item-id, chat-messages-<msgId>, and plain-text Suno/YouTube links

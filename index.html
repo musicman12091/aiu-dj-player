@@ -397,6 +397,19 @@
       border: 0;
       opacity: 1;
     }
+    #soundcloudWrap {
+      background-color: var(--surface-0);
+      border-color: var(--seam);
+      width: 100%;
+      height: 300px;
+    }
+    #soundcloudEmbedFrame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      opacity: 1;
+    }
     #iframePlaceholder {
       background: linear-gradient(#07050D45, #07050D80), url("./assets/castle-ice.webp") center 48% / cover;
     }
@@ -572,6 +585,19 @@
           src="about:blank"
           class="w-full border-0"
           allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+          referrerpolicy="strict-origin-when-cross-origin"
+          loading="eager"
+        ></iframe>
+      </div>
+
+      <!-- SoundCloud widget (shown only for SoundCloud tracks; mutually exclusive with Suno, YouTube and <audio>) -->
+      <div id="soundcloudWrap" class="hidden relative w-full rounded-xl overflow-hidden bg-slate-950 border border-slate-800">
+        <iframe
+          id="soundcloudEmbedFrame"
+          title="SoundCloud Embedded Player"
+          src="about:blank"
+          class="w-full border-0"
+          allow="autoplay; encrypted-media"
           referrerpolicy="strict-origin-when-cross-origin"
           loading="eager"
         ></iframe>
@@ -921,7 +947,7 @@
       <div id="remoteQueue"></div>
       <form id="remoteAddForm">
         <label for="remoteAddText">Add tracks</label>
-        <textarea id="remoteAddText" rows="2" placeholder="Paste Suno or YouTube links, or Title - @Artist"></textarea>
+        <textarea id="remoteAddText" rows="2" placeholder="Paste Suno, YouTube or SoundCloud links, or Title - @Artist"></textarea>
         <button type="submit">Add to queue</button>
       </form>
     </section>
@@ -1033,6 +1059,10 @@
       const YT_VID_RE = /^[A-Za-z0-9_-]{11}$/;
       const YT_ID_RE = /^yt-[A-Za-z0-9_-]{11}$/;
       const FILE_ID_RE = /^file-[A-Za-z0-9_-]{4,40}$/;
+      // SoundCloud: the link parser and ID rules live in broadcast-v6.js (shared with the stage and the tests).
+      const SCB = window.AiuBroadcast;
+      const SC_WIDGET_ORIGIN = 'https://w.soundcloud.com';
+      const SC_WIDGET_EVENTS = ['ready', 'play', 'pause', 'playProgress', 'finish', 'error'];
       const HOST_AUDIO_TYPES = {
         wav: ['audio/wav', 'audio/x-wav', ''],
         ogg: ['audio/ogg', ''],
@@ -1285,10 +1315,24 @@
         return FILE_ID_RE.test(String(id || ''));
       }
 
+      function isSoundCloudId(id) {
+        return SCB.sc.test(String(id || ''));
+      }
+
+      function isScShortId(id) {
+        return SCB.scShort.test(String(id || ''));
+      }
+
+      // A link that still has to be looked up before it can play: suno.com/s/<code> or a SoundCloud short link.
+      function isAnyShortId(id) {
+        return isShortId(id) || isScShortId(id);
+      }
+
       function trackTypeOf(t) {
         if (!t) return 'suno';
-        if (t.trackType === 'placeholder' || t.trackType === 'youtube' || t.trackType === 'file' || t.trackType === 'suno') return t.trackType;
+        if (t.trackType === 'placeholder' || t.trackType === 'youtube' || t.trackType === 'file' || t.trackType === 'suno' || t.trackType === 'soundcloud') return t.trackType;
         if (isYouTubeId(t.songUuid) || (typeof t.youtubeId === 'string' && YT_VID_RE.test(t.youtubeId))) return 'youtube';
+        if (isSoundCloudId(t.songUuid) || isScShortId(t.songUuid)) return 'soundcloud';
         if (isFileId(t.songUuid)) return 'file';
         return 'suno';
       }
@@ -1327,7 +1371,22 @@
       function sameSong(t, songUuid) {
         if (!t) return false;
         if (t.songUuid === songUuid) return true;
+        if (isScShortId(songUuid)) return t.scShortCode === songUuid.slice(8);
         return isShortId(songUuid) && t.shortCode === songUuid.slice(6);
+      }
+
+      // The SoundCloud part of a saved row, or null when it is not a usable SoundCloud row. Now Playing
+      // is never a short link (allowShort false): a short link is resolved before it can play.
+      function soundcloudIdentity(x, allowShort) {
+        const su = typeof x.songUuid === 'string' ? x.songUuid : '';
+        if (!isSoundCloudId(su) && !(allowShort && isScShortId(su))) return null;
+        const slug = SCB.soundCloudSlug(su);
+        return {
+          songUuid: su,
+          url: SCB.soundCloudUrl(x),
+          title: typeof x.title === 'string' && x.title.trim() ? decodeEntities(x.title) : slug.title,
+          artist: typeof x.artist === 'string' && x.artist.trim() ? x.artist : slug.artist
+        };
       }
 
       function findTrack(id) {
@@ -1372,6 +1431,7 @@
         if (!track) return '♪';
         const ttype = trackTypeOf(track);
         if (ttype === 'youtube') return '▶';
+        if (ttype === 'soundcloud') return '☁';
         if (ttype === 'file') return '♫';
         return '♪';
       }
@@ -1525,6 +1585,24 @@
             coverUrl: typeof np.coverUrl === 'string' && /^https:\/\//.test(np.coverUrl) ? np.coverUrl : null
           };
         }
+        const scNp = soundcloudIdentity(np, false);
+        if (scNp) {
+          return {
+            submittedBy: shortText(np.submittedBy, MAX_NAME),
+            blurb: shortText(np.blurb, MAX_BLURB),
+            id: id,
+            songUuid: scNp.songUuid,
+            trackType: 'soundcloud',
+            source: 'soundcloud',
+            soundcloudUrl: scNp.url,
+            title: scNp.title,
+            artist: scNp.artist,
+            originalUrl: scNp.url,
+            startedAt: typeof np.startedAt === 'number' ? np.startedAt : null,
+            durationSeconds: typeof np.durationSeconds === 'number' && Number.isFinite(np.durationSeconds) && np.durationSeconds > 0 ? np.durationSeconds : null,
+            coverUrl: typeof np.coverUrl === 'string' && /^https:\/\//.test(np.coverUrl) ? np.coverUrl : null
+          };
+        }
         if (isFileId(su) || np.trackType === 'file') {
           // Local file blob URLs do not survive a page reload: drop gracefully if expired.
           if (!fileObjectUrls.has(id)) return null;
@@ -1588,6 +1666,25 @@
             coverUrl: typeof pc.coverUrl === 'string' && /^https:\/\//.test(pc.coverUrl) ? pc.coverUrl : null
           };
         }
+        const scPc = soundcloudIdentity(pc, true);
+        if (scPc) {
+          const cue = {
+            submittedBy: shortText(pc.submittedBy, MAX_NAME),
+            blurb: shortText(pc.blurb, MAX_BLURB),
+            id: pc.id,
+            songUuid: scPc.songUuid,
+            trackType: 'soundcloud',
+            source: 'soundcloud',
+            title: scPc.title,
+            artist: scPc.artist,
+            originalUrl: scPc.url,
+            startedAt: typeof pc.startedAt === 'number' ? pc.startedAt : null,
+            durationSeconds: typeof pc.durationSeconds === 'number' && Number.isFinite(pc.durationSeconds) && pc.durationSeconds > 0 ? pc.durationSeconds : null,
+            coverUrl: typeof pc.coverUrl === 'string' && /^https:\/\//.test(pc.coverUrl) ? pc.coverUrl : null
+          };
+          if (isSoundCloudId(scPc.songUuid)) cue.soundcloudUrl = scPc.url;
+          return cue;
+        }
         if (isFileId(su) || pc.trackType === 'file') {
           if (!fileObjectUrls.has(pc.id)) return null;
           return {
@@ -1647,6 +1744,16 @@
           t.originalUrl = 'https://www.youtube.com/watch?v=' + vid;
           t.title = decodeEntities(typeof t.title === 'string' && t.title.trim() ? t.title : 'YouTube · ' + vid);
           t.artist = typeof t.artist === 'string' && t.artist.trim() ? t.artist : 'YouTube';
+          t.titled = true;
+        } else if (soundcloudIdentity(t, true)) {
+          const scRow = soundcloudIdentity(t, true);
+          t.trackType = 'soundcloud';
+          t.originalUrl = scRow.url;
+          if (isSoundCloudId(su)) t.soundcloudUrl = scRow.url;
+          else delete t.soundcloudUrl;
+          if (typeof t.scShortCode !== 'string' || !/^[A-Za-z0-9_-]{4,40}$/.test(t.scShortCode)) delete t.scShortCode;
+          t.title = scRow.title;
+          t.artist = scRow.artist;
           t.titled = true;
         } else if (isFileId(su) || t.trackType === 'file') {
           // Expired local file after reload: drop gracefully unless it still has a live ObjectURL (or is already played).
@@ -1898,6 +2005,18 @@
             rejected.other += 1;
           }
         }
+        // SoundCloud: soundcloud.com/<artist>/<track>[/s-<token>] (also www. / m.), on.soundcloud.com/<code>
+        // and soundcloud.app.goo.gl/<code>. Sets count as playlists; profiles and site pages are skipped.
+        const scGlobal = /(?<![\w.-])(?:https?:\/\/)?(?:(?:(?:www|m)\.)?soundcloud\.com|on\.soundcloud\.com|soundcloud\.app\.goo\.gl)\/[^\s"'<>\]]+/gi;
+        while ((m = scGlobal.exec(text)) !== null) {
+          const sc = SCB.parseSoundCloud(m[0].replace(/[),.;!?]+$/, ''));
+          if (!sc) { rejected.other += 1; continue; }
+          if (sc.rejected) { rejected[sc.rejected] += 1; continue; }
+          if (!seen[sc.songUuid]) {
+            seen[sc.songUuid] = true;
+            items.push(sc);
+          }
+        }
 
         return { items: items, rejected: rejected };
       }
@@ -1911,7 +2030,7 @@
             result.items.push(card);
             continue;
           }
-          if (!/(?:suno\.(?:com|ai)|youtube\.com|youtu\.be)\//i.test(line)) continue;
+          if (!/(?:suno\.(?:com|ai)|youtube\.com|youtu\.be|soundcloud\.com|soundcloud\.app\.goo\.gl)\//i.test(line)) continue;
           const parsed = parseAllSunoSubmissions(line);
           result.rejected.playlist += parsed.rejected.playlist;
           result.rejected.other += parsed.rejected.other;
@@ -2271,6 +2390,206 @@
         } catch (err) { /* Offline or unavailable: keep the local title. */ }
       }
 
+      // ---------- SoundCloud lookups ----------
+
+      // oEmbed answer -> { title, artist, coverUrl }. SoundCloud's oEmbed title reads "<track> by <artist>".
+      function soundcloudMetaFrom(data) {
+        if (!data || typeof data !== 'object') return null;
+        const artist = decodeEntities(String(data.author_name || data.artist || '')).trim().slice(0, 600);
+        let title = decodeEntities(String(data.title || '')).trim().slice(0, 600);
+        if (title && artist && title.length > artist.length + 4 && title.slice(-(artist.length + 4)) === ' by ' + artist) {
+          title = title.slice(0, -(artist.length + 4)).trim() || title;
+        }
+        const cover = typeof data.thumbnail_url === 'string' ? data.thumbnail_url : typeof data.coverUrl === 'string' ? data.coverUrl : '';
+        if (!title && !artist && !/^https:\/\//.test(cover)) return null;
+        return { title: title, artist: artist, coverUrl: /^https:\/\//.test(cover) ? cover : null };
+      }
+
+      // GET /resolve for a SoundCloud link. Resolves to the Worker's answer (songUuid 'sc-…', canonicalUrl,
+      // title, artist, coverUrl) or null.
+      async function soundcloudWorkerResolve(link) {
+        const base = workerBase();
+        if (!base || !link) return null;
+        try {
+          const resp = await fetchWithTimeout(base + '/resolve?url=' + encodeURIComponent(link));
+          const body = await resp.json();
+          if (!resp.ok || !body || !body.ok || !isSoundCloudId(body.songUuid)) return null;
+          const parsed = SCB.parseSoundCloud(String(body.canonicalUrl || ''));
+          if (!parsed || parsed.songUuid !== body.songUuid) return null;
+          const meta = soundcloudMetaFrom({ title: body.title, artist: body.artist, coverUrl: body.coverUrl }) || {};
+          return { songUuid: body.songUuid, canonicalUrl: parsed.originalUrl, title: meta.title || '', artist: meta.artist || '', coverUrl: meta.coverUrl || null };
+        } catch (err) {
+          return null;
+        }
+      }
+
+      // Title, artist and cover for a SoundCloud row. The row already carries the words of its own link
+      // (the last fallback); a failed lookup leaves them in place.
+      function applySoundCloudMeta(track, meta, opts) {
+        if (!meta) return;
+        const slug = SCB.soundCloudSlug(track.songUuid);
+        const auto = track.scAutoTitle || slug;
+        if (!(opts && opts.coverOnly) && !track.hostOverride) {
+          if (meta.title && (track.title === auto.title || track.title === slug.title || !track.title)) track.title = meta.title;
+          if (meta.artist && (track.artist === auto.artist || track.artist === slug.artist || track.artist === 'SoundCloud' || !track.artist)) track.artist = meta.artist;
+        }
+        delete track.scAutoTitle;
+        if (meta.coverUrl && !track.hostCoverOverride) track.coverUrl = meta.coverUrl;
+        track.titled = true;
+      }
+
+      const scMetaBusy = new Set();
+      // Client metadata order: SoundCloud's own oEmbed -> the Worker's /resolve -> the link's own words.
+      async function fetchSoundCloudMeta(track, opts) {
+        if (!track || !isSoundCloudId(track.songUuid) || scMetaBusy.has(track.id)) return false;
+        const link = SCB.soundCloudUrl(track);
+        if (!link) return false;
+        scMetaBusy.add(track.id);
+        let meta = null;
+        try {
+          const response = await fetchWithTimeout('https://soundcloud.com/oembed?format=json&url=' + encodeURIComponent(link), { credentials: 'omit' });
+          if (response.ok) meta = soundcloudMetaFrom(await response.json());
+        } catch (err) { /* blocked, offline or private: the Worker is asked next */ }
+        if (!meta) {
+          const viaWorker = await soundcloudWorkerResolve(link);
+          if (viaWorker && (viaWorker.title || viaWorker.artist || viaWorker.coverUrl)) meta = viaWorker;
+        }
+        scMetaBusy.delete(track.id);
+        if (!meta || findTrack(track.id) !== track || !isSoundCloudId(track.songUuid)) return false;
+        applySoundCloudMeta(track, meta, opts);
+        syncNowPlayingMeta(track);
+        syncPartyPlaylistMetaFromTrack(track);
+        saveState();
+        renderQueue();
+        return true;
+      }
+
+      // A Party Playlist entry captured while its row was still a SoundCloud short link follows the track
+      // that link turned out to be: dropped when that track already has an entry, re-pointed otherwise.
+      function resolvePartyScShortEntry(code, id, link) {
+        const idx = partyPlaylist.findIndex(function (e) { return !!e && e.key === 'scshort-' + code; });
+        if (idx === -1) return;
+        if (partyPlaylist.some(function (e, i) { return !!e && i !== idx && e.key === id; })) {
+          partyPlaylist.splice(idx, 1);
+        } else {
+          const e = partyPlaylist[idx];
+          e.key = e.songUuid = id;
+          e.url = e.originalUrl = e.canonicalUrl = e.soundcloudUrl = link;
+        }
+        savePartyPlaylist();
+        renderPartyPlaylist();
+      }
+
+      // Drops a queued SoundCloud short link that may not stay: its track is already in the set (Block
+      // Repeats) or its requester already has a track waiting (1-Track Limit). Playback is not touched.
+      function tossSoundCloudShort(track, code, id, link, why) {
+        const at = state.tracks.indexOf(track);
+        if (at !== -1) state.tracks.splice(at, 1);
+        track.resolving = false;
+        track.hygieneTossed = true;
+        if (state.preCue && state.preCue.id === track.id) state.preCue = null;
+        resolvePartyScShortEntry(code, id, link);
+        saveState();
+        renderQueue();
+        if (v6.live) v6Publish();
+        hygieneToss();
+        setStatus(why, 'warn');
+      }
+
+      // Returns false when the row was tossed instead of resolved.
+      function applySoundCloudResolved(track, code, res) {
+        if ((track.status === 'queued' || track.status === 'failed') && state.tracks.indexOf(track) !== -1) {
+          let dup = findHygieneDuplicate(res.songUuid, track, { pending: false, replay: !!track.hostRelinked });
+          if (dup && dup.tonight && !dup.replayable && track.soloPaste) dup = findHygieneDuplicate(res.songUuid, track, { pending: false, replay: true });
+          let why = dup ? 'Tossed duplicate SoundCloud link: already ' + dup.where + ' — ' + dup.title : '';
+          if (!why && !track.hostReplay && hasWaitingSlot(hygieneOwnerKey(track), track.id, { pending: false })) {
+            why = 'Tossed extra SoundCloud link from ' + (track.submittedBy || 'Guest') + ': 1-Track Limit, one waiting track each';
+          }
+          if (why) {
+            tossSoundCloudShort(track, code, res.songUuid, res.canonicalUrl, why);
+            return false;
+          }
+        }
+        resolvePartyScShortEntry(code, res.songUuid, res.canonicalUrl);
+        track.scAutoTitle = SCB.soundCloudSlug(track.songUuid);
+        track.scShortCode = code;
+        track.songUuid = res.songUuid;
+        track.soundcloudUrl = track.originalUrl = res.canonicalUrl;
+        delete track.hostRelinked;
+        delete track.soloPaste;
+        // The short link's stand-in title gives way to the track's own words, then to what the lookup found.
+        const slug = SCB.soundCloudSlug(res.songUuid);
+        if (!track.hostOverride) {
+          if (track.title === track.scAutoTitle.title) track.title = slug.title;
+          if (track.artist === track.scAutoTitle.artist) track.artist = slug.artist;
+        }
+        applySoundCloudMeta(track, res);
+        syncNowPlayingMeta(track);
+        syncPartyPlaylistMetaFromTrack(track);
+        return true;
+      }
+
+      // SoundCloud short link -> the track it points at, through the Worker. Resolves true when playable.
+      function resolveSoundCloudShort(track) {
+        if (!track || !isScShortId(track.songUuid)) return Promise.resolve(true);
+        if (pendingResolves[track.id]) return pendingResolves[track.id].promise;
+        const code = track.songUuid.slice(8);
+        const cached = resolveCache['sc:' + code];
+        if (cached && isSoundCloudId(cached.songUuid) && typeof cached.canonicalUrl === 'string') {
+          const ok = applySoundCloudResolved(track, code, cached);
+          if (ok) {
+            saveState();
+            renderQueue();
+          }
+          return Promise.resolve(ok);
+        }
+        if (!workerBase()) return Promise.resolve(false);
+        track.resolving = true;
+        track.lastAttempt = Date.now();
+        track.attempts = (track.attempts || 0) + 1;
+        renderQueue();
+        setStatus('Looking up ' + track.title + '…', 'warn');
+        const promise = soundcloudWorkerResolve(track.originalUrl).then(function (res) {
+          track.resolving = false;
+          delete pendingResolves[track.id];
+          if (res && state.tracks.indexOf(track) !== -1 && isScShortId(track.songUuid)) {
+            resolveCache['sc:' + code] = res;
+            saveCache();
+            if (!applySoundCloudResolved(track, code, res)) return false;
+            saveState();
+            renderQueue();
+            return true;
+          }
+          saveState();
+          renderQueue();
+          return false;
+        });
+        pendingResolves[track.id] = { promise: promise, job: null };
+        return promise;
+      }
+
+      // Whichever kind of short link the row is.
+      function resolveAnyShort(track, lane) {
+        return isScShortId(track && track.songUuid) ? resolveSoundCloudShort(track) : resolveShortTrack(track, lane);
+      }
+
+      // Background lookup for a fresh SoundCloud row. A short link that cannot be looked up moves to Failed.
+      function lookupSoundCloudRow(track) {
+        if (!isScShortId(track.songUuid)) return fetchSoundCloudMeta(track);
+        return resolveSoundCloudShort(track).then(function (ok) {
+          if (state.tracks.indexOf(track) === -1) return false;
+          if (!ok) delete track.soloPaste;
+          if (!ok && track.status === 'queued') {
+            track.status = 'failed';
+            if (state.preCue && state.preCue.id === track.id) state.preCue = null;
+            saveState();
+            renderQueue();
+            setStatus('Couldn\'t look up ' + track.title + ' — see Played & Failed drawer', 'error');
+          }
+          return ok;
+        });
+      }
+
       // Full song link: fetch title / artist / length. Never changes the song ID.
       function fetchTitle(track, lane, opts) {
         opts = opts || {};
@@ -2418,6 +2737,7 @@
           if (!hygieneBooted) return;
           if (t.songUuid) sessionPlayedUuids.add(t.songUuid);
           if (t.shortCode) sessionPlayedUuids.add('short-' + t.shortCode);
+          if (t.scShortCode) sessionPlayedUuids.add('scshort-' + t.scShortCode);
         });
       }
 
@@ -2441,6 +2761,9 @@
         if (isShortId(songUuid)) {
           const cached = resolveCache['s:' + songUuid.slice(6)];
           if (cached && typeof cached.uuid === 'string' && UUID_RE_FULL.test(cached.uuid)) known = cached.uuid.toLowerCase();
+        } else if (isScShortId(songUuid)) {
+          const cachedSc = resolveCache['sc:' + songUuid.slice(8)];
+          if (cachedSc && isSoundCloudId(cachedSc.songUuid)) known = cachedSc.songUuid;
         }
         const same = function (x) {
           return !!x && x.id !== exceptId && (sameSong(x, songUuid) || (!!known && sameSong(x, known)));
@@ -2748,23 +3071,164 @@
         player.ytLastListenAt = 0;
       }
 
+      // ---------- SoundCloud widget: driven by postMessage only, no external script ----------
+      // The widget speaks JSON strings of { method, value }. It announces 'ready' by itself; events are
+      // asked for with { method: 'addEventListener', value: <event> } and getters answer under their own name.
+
+      function soundcloudEmbedSrc(trackUrl, play) {
+        return SC_WIDGET_ORIGIN + '/player/?url=' + encodeURIComponent(trackUrl) + '&auto_play=' + (play ? 'true' : 'false') +
+          '&visual=true&show_teaser=false&buying=false&sharing=false&download=false';
+      }
+
+      function sendSoundCloud(method, value) {
+        const iframe = document.getElementById('soundcloudEmbedFrame');
+        if (!iframe || !iframe.contentWindow || iframe.getAttribute('src') === 'about:blank') return;
+        try {
+          iframe.contentWindow.postMessage(JSON.stringify(value === undefined ? { method: method } : { method: method, value: value }), SC_WIDGET_ORIGIN);
+        } catch (err) { /* ignore */ }
+      }
+
+      function bindSoundCloud() {
+        if (player.mode !== 'soundcloud') return;
+        SC_WIDGET_EVENTS.forEach(function (name) { sendSoundCloud('addEventListener', name); });
+        sendSoundCloud('getDuration');
+      }
+
+      // Position in milliseconds, as the widget's seekTo takes it.
+      function seekSoundCloud(ms) {
+        if (player.mode !== 'soundcloud') return;
+        const at = Math.max(0, Math.round(Number(ms) || 0));
+        sendSoundCloud('seekTo', at);
+        v6.scTime = at / 1000;
+        v6.scTimeAt = Date.now();
+      }
+
+      function stopSoundCloud() {
+        sendSoundCloud('pause');
+        const iframe = document.getElementById('soundcloudEmbedFrame');
+        if (iframe && iframe.getAttribute('src') !== 'about:blank') iframe.src = 'about:blank';
+        player.scUrl = null;
+        player.scReady = false;
+        player.scPaused = false;
+        player.scHasTime = false;
+        player.scPlaySeen = false;
+        player.scFinished = false;
+        player.scLastBindAt = 0;
+      }
+
+      function setPauseButton(paused) {
+        const btn = document.getElementById('btnPauseResume');
+        if (!btn) return;
+        btn.dataset.paused = paused ? '1' : '0';
+        btn.textContent = paused ? '▶ Resume' : 'Ⅱ Pause';
+      }
+
+      // One message from the widget frame (origin and source are checked by the listener).
+      function onSoundCloudMessage(method, value) {
+        const now = Date.now();
+        const pos = value && typeof value === 'object' && typeof value.currentPosition === 'number' && Number.isFinite(value.currentPosition) && value.currentPosition >= 0
+          ? value.currentPosition / 1000
+          : null;
+        if (method === 'ready') {
+          player.scReady = true;
+          bindSoundCloud();
+          if (!player.scPaused && !player.embedEnded && playbackUnlocked) sendSoundCloud('play');
+        } else if (method === 'play') {
+          if (player.embedEnded) return;
+          if (pos !== null) v6.scTime = pos;
+          if (pos !== null || player.scPaused) v6.scTimeAt = now;
+          const first = !player.scPlaySeen;
+          player.scPlaySeen = true;
+          player.scPaused = false;
+          setPauseButton(false);
+          if (first) sendSoundCloud('getDuration');
+          v6Broadcast();
+        } else if (method === 'pause') {
+          if (!player.scPaused) v6.scTime = pos !== null ? pos : v6.scTime + Math.max(0, now - v6.scTimeAt) / 1000;
+          v6.scTimeAt = now;
+          player.scPaused = true;
+          setPauseButton(true);
+          v6Broadcast();
+        } else if (method === 'playProgress') {
+          if (pos === null || player.embedEnded) return;
+          v6.scTime = pos;
+          v6.scTimeAt = now;
+          player.scHasTime = true;
+          player.scPlaySeen = true;
+          maybeSoundCloudAdvance();
+        } else if (method === 'getDuration') {
+          const dur = typeof value === 'number' ? value / 1000 : NaN;
+          if (!validDuration(dur)) return;
+          const row = findTrack(player.trackId);
+          if (row && row.durationSeconds !== dur) {
+            row.durationSeconds = dur;
+            syncNowPlayingMeta(row);
+            saveState();
+            renderQueue();
+          } else if (state.nowPlaying && state.nowPlaying.id === player.trackId && state.nowPlaying.durationSeconds !== dur) {
+            state.nowPlaying.durationSeconds = dur;
+            renderNowPlayingMeta();
+            saveState();
+          }
+        } else if (method === 'finish') {
+          // Only a finish that follows playback seen on this mount counts, and only once.
+          if (!player.scPlaySeen || player.scFinished || player.embedEnded) return;
+          player.scFinished = true;
+          onTrackEnded('soundcloud-ended');
+        } else if (method === 'error') {
+          const np = state.nowPlaying;
+          setStatus('SoundCloud could not play "' + (np ? np.title : 'this track') + '" — tap Play Next to move on', 'error');
+        }
+      }
+
+      // Wall-clock fallback for a finish event that never arrives (frame throttled, message lost).
+      let scAdvanceLock = 0;
+      function maybeSoundCloudAdvance() {
+        if (player.mode !== 'soundcloud' || player.embedEnded) return;
+        const now = Date.now();
+        player.embedLastTickAt = now;
+        if (!player.scReady && (!player.scLastBindAt || now - player.scLastBindAt >= 3000)) {
+          player.scLastBindAt = now;
+          bindSoundCloud();
+        }
+        if (scAdvanceLock > now || player.embedHold || player.scPaused || player.scFinished) return;
+        const row = findTrack(player.trackId) || state.nowPlaying;
+        const np = state.nowPlaying;
+        const dur = row && validDuration(row.durationSeconds)
+          ? row.durationSeconds
+          : (np && np.id === player.trackId && validDuration(np.durationSeconds) ? np.durationSeconds : null);
+        if (!validDuration(dur)) return;
+        const elapsed = v6.scTime + Math.max(0, now - v6.scTimeAt) / 1000;
+        if (elapsed < dur + (player.scHasTime ? 1.5 : 3)) return;
+        Slots.seal(state);
+        const cue = state.preCue;
+        const hasNext = !!(cue && (!np || cue.id !== np.id));
+        scAdvanceLock = now + (hasNext ? 500 : 2000);
+        player.scFinished = true;
+        onTrackEnded('soundcloud-wallclock');
+      }
+
       function stopAllPlayers() {
         clearEmbedTimer();
         stopNative();
         stopEmbed();
         stopYouTube();
+        stopSoundCloud();
       }
 
       function showMode(mode) {
         player.mode = mode;
         const native = mode === 'native';
         const yt = mode === 'youtube';
+        const sc = mode === 'soundcloud';
         audioEl().classList.toggle('hidden', !native || !!player.usingSide);
         if (player.side) player.side.classList.toggle('hidden', !native || !player.usingSide);
         const ytWrap = document.getElementById('youtubeWrap');
         if (ytWrap) ytWrap.classList.toggle('hidden', !yt);
-        document.getElementById('embedWrap').classList.toggle('hidden', native || yt);
-        if (native || yt || mode === 'embed') {
+        const scWrap = document.getElementById('soundcloudWrap');
+        if (scWrap) scWrap.classList.toggle('hidden', !sc);
+        document.getElementById('embedWrap').classList.toggle('hidden', native || yt || sc);
+        if (native || yt || sc || mode === 'embed') {
           document.getElementById('iframePlaceholder').classList.add('hidden');
         }
         renderAutoRow();
@@ -2871,6 +3335,32 @@
         return true;
       }
 
+      function startSoundCloudPlayback(track, opts) {
+        const link = isSoundCloudId(track.songUuid) ? SCB.soundCloudUrl(track) : '';
+        if (!link) {
+          showMode(null);
+          setStatus('Invalid SoundCloud link for "' + track.title + '"', 'error');
+          return false;
+        }
+        const shouldPlay = wantsPlay(opts);
+        player.embedEnded = false;
+        player.endedReason = null;
+        player.scUrl = link;
+        player.scReady = false;
+        player.scPaused = !shouldPlay;
+        player.scHasTime = false;
+        player.scPlaySeen = false;
+        player.scFinished = false;
+        player.scLastBindAt = 0;
+        v6.scTime = 0;
+        v6.scTimeAt = Date.now();
+        document.getElementById('iframePlaceholder').classList.add('hidden');
+        showMode('soundcloud');
+        setPauseButton(!shouldPlay);
+        document.getElementById('soundcloudEmbedFrame').src = soundcloudEmbedSrc(link, shouldPlay);
+        return true;
+      }
+
       function showTitleCard(track) {
         showMode('placeholder');
         document.getElementById('iframePlaceholder').classList.remove('hidden');
@@ -2915,6 +3405,11 @@
         }
         if (ttype === 'youtube') {
           startYouTubePlayback(track, opts);
+          return;
+        }
+        if (ttype === 'soundcloud') {
+          startSoundCloudPlayback(track, opts);
+          if (isSoundCloudId(track.songUuid) && !track.coverUrl) fetchSoundCloudMeta(track);
           return;
         }
         // Suno: mount #sunoEmbedFrame in this turn. /stream and cdn1.suno.ai are not probed.
@@ -3031,6 +3526,7 @@
         player.usingSide = false;
         stopNative();
         stopYouTube();
+        stopSoundCloud();
         showMode('embed');
         mountEmbed(track, forceReload, play);
         mountPreCueEmbed();
@@ -3182,6 +3678,17 @@
           const iframe = document.getElementById('youtubeEmbedFrame');
           if (iframe && vid) iframe.src = youtubeEmbedSrc(vid, false, 'stopped=' + Date.now());
           player.ytState = 0;
+        } else if (player.mode === 'soundcloud') {
+          // Paused at the start, like the YouTube frame: pause, rewind, then re-mount without autoplay.
+          sendSoundCloud('pause');
+          sendSoundCloud('seekTo', 0);
+          const link = (np && isSoundCloudId(np.songUuid) && SCB.soundCloudUrl(np)) || player.scUrl;
+          const iframe = document.getElementById('soundcloudEmbedFrame');
+          if (iframe && link) iframe.src = soundcloudEmbedSrc(link, false);
+          player.scReady = false;
+          player.scPaused = true;
+          player.scFinished = true;
+          setPauseButton(true);
         } else if (player.mode === 'embed' && np && typeof np.songUuid === 'string' && UUID_RE_FULL.test(np.songUuid)) {
           const iframe = document.getElementById('sunoEmbedFrame');
           const stopped = 'https://suno.com/embed/' + np.songUuid + '?stopped=' + Date.now();
@@ -3228,7 +3735,8 @@
         const now = Date.now();
         maybeEmbedAdvance();
         maybeYouTubeAdvance();
-        if (player.mode === 'embed' || player.mode === 'youtube') renderAutoRow();
+        maybeSoundCloudAdvance();
+        if (player.mode === 'embed' || player.mode === 'youtube' || player.mode === 'soundcloud') renderAutoRow();
         if (v6.ready && (now - lastWorkerBroadcastAt >= 950 || now < lastWorkerBroadcastAt)) {
           const cur = !player.mode ? B.read() : null;
           const otherActive = cur && cur.hostId && cur.hostId !== v6.hostId && cur.clock && !cur.clock.idle && (now - (cur.issuedAt || 0) < 4000);
@@ -3362,6 +3870,8 @@
           text.textContent = autoAdvance ? 'Next song starts when this one ends' : 'Pauses when this song ends';
         } else if (player.mode === 'youtube') {
           text.textContent = autoAdvance ? 'Next song starts when this video ends' : 'Pauses when this video ends';
+        } else if (player.mode === 'soundcloud') {
+          text.textContent = autoAdvance ? 'Next song starts when this SoundCloud track ends' : 'Pauses when this SoundCloud track ends';
         } else if (player.mode === 'embed') {
           if (embedTimed) {
             const left = (player.embedDeadline - Date.now()) / 1000;
@@ -3429,6 +3939,10 @@
           linkEl.classList.remove('hidden');
           linkEl.href = np.originalUrl || ('https://www.youtube.com/watch?v=' + youtubeIdOf(np));
           linkEl.textContent = 'YouTube ↗';
+        } else if (npType === 'soundcloud') {
+          linkEl.classList.remove('hidden');
+          linkEl.href = SCB.soundCloudUrl(np) || np.originalUrl || 'https://soundcloud.com';
+          linkEl.textContent = 'SoundCloud ↗';
         } else {
           linkEl.classList.remove('hidden');
           linkEl.href = np.originalUrl || ('https://suno.com/song/' + np.songUuid);
@@ -3480,7 +3994,7 @@
           return;
         }
         const ttype = trackTypeOf(cue);
-        const typeLabel = ttype === 'placeholder' ? ' · NEEDS LINK' : ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : '';
+        const typeLabel = ttype === 'placeholder' ? ' · NEEDS LINK' : ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : ttype === 'soundcloud' ? ' · SC' : '';
         titleEl.textContent = cue.title || 'Next song';
         artistEl.textContent = (cue.artist || DEFAULT_ARTIST) + typeLabel;
         if (runtimeEl) runtimeEl.textContent = fmtRuntime(cue.durationSeconds);
@@ -3490,9 +4004,9 @@
       // Resolve first, then swap. If the link can't be resolved, the current
       // song, its label and the queue stay exactly as they were.
       async function playTrack(track, opts) {
-        if (isShortId(track.songUuid)) {
+        if (isAnyShortId(track.songUuid)) {
           setStatus('Resolving "' + track.title + '" before playing…', 'warn');
-          const ok = await resolveShortTrack(track, 'play');
+          const ok = await resolveAnyShort(track, 'play');
           if (state.tracks.indexOf(track) === -1) return false;
           if (!ok) {
             track.status = 'failed';
@@ -3527,6 +4041,7 @@
           loadedType === 'placeholder' ? 'Silent title card · Play Next to continue'
           : loadedType === 'file' ? 'Playing local audio: ' + track.title
           : loadedType === 'youtube' ? 'Loaded YouTube: ' + track.title
+          : loadedType === 'soundcloud' ? 'Loaded SoundCloud: ' + track.title
           : 'Loaded: ' + track.title + ' — playback requested from Suno',
           'info'
         );
@@ -3690,13 +4205,21 @@
       async function linkPlaceholder(row, value) {
         if (!row || row.status !== 'queued' || row.trackType !== 'placeholder') return;
         const raw = value.trim();
-        if (!/^(?:https?:\/\/)?(?:(?:www|m|music)\.)?(?:suno\.(?:com|ai)\/(?:song|embed|s)|youtube\.com|youtu\.be)\/\S+$/i.test(raw)) {
-          return setStatus('Enter one Suno or YouTube song link', 'warn');
+        if (!/^(?:https?:\/\/)?(?:(?:(?:www|m|music)\.)?(?:suno\.(?:com|ai)\/(?:song|embed|s)|youtube\.com|youtu\.be|soundcloud\.com)|on\.soundcloud\.com|soundcloud\.app\.goo\.gl)\/\S+$/i.test(raw)) {
+          return setStatus('Enter one Suno, YouTube or SoundCloud song link', 'warn');
         }
         const links = parseAllSunoSubmissions(raw).items;
-        if (links.length !== 1) return setStatus('Enter one Suno or YouTube song link', 'warn');
+        if (links.length !== 1) return setStatus('Enter one Suno, YouTube or SoundCloud song link', 'warn');
         const item = links[0];
-        const type = item.kind === 'youtube' ? 'youtube' : 'suno';
+        const type = item.kind === 'youtube' ? 'youtube' : item.trackType === 'soundcloud' ? 'soundcloud' : 'suno';
+        if (isScShortId(item.songUuid)) {
+          setStatus('Checking SoundCloud link…', 'info');
+          const found = await soundcloudWorkerResolve(item.originalUrl);
+          if (findTrack(row.id) !== row || row.status !== 'queued' || row.trackType !== 'placeholder') return;
+          if (!found) return setStatus('Could not resolve link. Try the full track URL.', 'warn');
+          item.songUuid = found.songUuid;
+          item.originalUrl = item.soundcloudUrl = found.canonicalUrl;
+        }
         if (isShortId(item.songUuid)) {
           setStatus('Checking Suno link…', 'info');
           const res = await queueLookup(item.originalUrl, true, 'bg').promise;
@@ -3711,17 +4234,19 @@
         row.songUuid = item.songUuid;
         row.originalUrl = item.originalUrl;
         if (item.youtubeId) row.youtubeId = item.youtubeId;
+        if (type === 'soundcloud') row.soundcloudUrl = item.soundcloudUrl;
         saveState();
         renderQueue();
         setStatus('Linked ' + row.title, 'info');
         if (type === 'youtube') fetchYouTubeTitle(row);
+        else if (type === 'soundcloud') fetchSoundCloudMeta(row, { coverOnly: true }); // the card's typed title stays
         else fetchTitle(row);
       }
 
       function linkEditor(row) {
         const form = document.createElement('form');
         form.dataset.linkId = row.id;
-        form.innerHTML = '<input type="text" inputmode="url" class="theme-field" placeholder="Suno or YouTube URL" required>' +
+        form.innerHTML = '<input type="text" inputmode="url" class="theme-field" placeholder="Suno, YouTube or SoundCloud URL" required>' +
           '<button type="submit" class="hw-btn hw-btn-gold">Link</button>';
         const input = form.querySelector('input');
         input.setAttribute('aria-label', 'Link for ' + row.title);
@@ -3799,7 +4324,7 @@
             card.dataset.trackId = track.id;
             const id = escapeHtml(track.id);
             const ttype = trackTypeOf(track);
-            const typeTag = ttype === 'placeholder' ? ' · NEEDS LINK' : ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : '';
+            const typeTag = ttype === 'placeholder' ? ' · NEEDS LINK' : ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : ttype === 'soundcloud' ? ' · SC' : '';
             const badge = '<span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">' +
               (track.resolving ? 'LOOKUP…' : '#' + (idx + 1) + typeTag) + '</span>';
 
@@ -3883,7 +4408,7 @@
                   '<div class="flex items-center gap-1.5 flex-wrap">' +
                     '<button type="button" data-action="requeue-played" data-id="' + id + '" class="' + BTN + 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700">+ Queue again</button>' +
                     (canPartyAdd ? '<button type="button" data-action="add-party-playlist" data-id="' + id + '" class="' + BTN + 'bg-slate-800 hover:bg-slate-700 text-violet-200 border border-slate-700">+ Playlist</button>' : '') +
-                    (ttype === 'file' || ttype === 'placeholder' ? '' : '<a href="' + escapeHtml(track.originalUrl) + '" target="_blank" rel="noopener noreferrer" class="tap inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YouTube ↗' : 'Suno ↗') + '</a>') +
+                    (ttype === 'file' || ttype === 'placeholder' ? '' : '<a href="' + escapeHtml(track.originalUrl) + '" target="_blank" rel="noopener noreferrer" class="tap inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YouTube ↗' : ttype === 'soundcloud' ? 'SoundCloud ↗' : 'Suno ↗') + '</a>') +
                   '</div>' + RM.replace('ID', function () { return id; });
               } else {
                 const secondary = isShortId(track.songUuid)
@@ -3933,7 +4458,7 @@
           setStatus('Wait ~20 seconds before retrying that link', 'warn');
           return Promise.resolve(false);
         }
-        if (!isShortId(track.songUuid)) {
+        if (!isAnyShortId(track.songUuid)) {
           track.status = 'queued';
           delete lockedStreams[track.songUuid];
           saveState();
@@ -3941,7 +4466,7 @@
           setStatus('Moved "' + track.title + '" back to Active Playlist', 'info');
           return Promise.resolve(true);
         }
-        return resolveShortTrack(track, 'bg').then(function (ok) {
+        return resolveAnyShort(track, 'bg').then(function (ok) {
           if (state.tracks.indexOf(track) === -1) return false; // tossed as a duplicate while it resolved, or removed
           if (ok && track.status === 'failed') {
             track.status = 'queued';
@@ -4008,6 +4533,8 @@
             trackType: ttype,
             source: ttype,
             youtubeId: track.youtubeId || undefined,
+            soundcloudUrl: track.soundcloudUrl || undefined,
+            scShortCode: track.scShortCode || undefined,
             title: track.title,
             artist: track.artist,
             originalUrl: track.originalUrl,
@@ -4099,10 +4626,10 @@
         if (parsed.items.length === 0) {
           setStatus(
             parsed.rejected.playlist
-              ? 'Playlist links are not supported — paste individual Suno or YouTube links'
+              ? 'Playlist links are not supported — paste individual Suno, YouTube or SoundCloud links'
               : parsed.rejected.other
-              ? 'That\'s not a valid Suno or YouTube song link'
-              : 'Paste a Suno or YouTube link or Title - @Artist',
+              ? 'That\'s not a valid Suno, YouTube or SoundCloud song link'
+              : 'Paste a Suno, YouTube or SoundCloud link or Title - @Artist',
             'error'
           );
           return;
@@ -4112,6 +4639,7 @@
         let cards = 0;
         const addedSuno = [];
         const addedYouTube = [];
+        const addedSoundCloud = [];
         const dupes = [];
         let full = 0;
         let replays = 0;
@@ -4169,6 +4697,25 @@
             };
             state.tracks.push(yt);
             addedYouTube.push(yt);
+          } else if (item.trackType === 'soundcloud') {
+            // Title and artist start as the link's own words; oEmbed or the Worker replace them when they answer.
+            const slug = SCB.soundCloudSlug(item.songUuid);
+            const sc = {
+              id: newTrackId(),
+              songUuid: item.songUuid,
+              trackType: 'soundcloud',
+              source: 'soundcloud',
+              title: slug.title,
+              artist: rawArtist || slug.artist,
+              originalUrl: item.originalUrl,
+              status: 'queued',
+              titled: true,
+              resolving: false
+            };
+            if (item.soundcloudUrl) sc.soundcloudUrl = item.soundcloudUrl;
+            if (linkCount === 1 && isScShortId(item.songUuid)) sc.soloPaste = true;
+            state.tracks.push(sc);
+            addedSoundCloud.push(sc);
           } else {
             const t = {
               id: newTrackId(),
@@ -4193,7 +4740,7 @@
         saveState();
         renderQueue();
 
-        const totalAdded = cards + addedSuno.length + addedYouTube.length;
+        const totalAdded = cards + addedSuno.length + addedYouTube.length + addedSoundCloud.length;
         const parts = [];
         if (totalAdded) parts.push('Added ' + totalAdded + ' track(s) to Active Playlist' + (replays ? ' (a replay from tonight\'s set)' : ''));
         let msg = parts.join(' · ');
@@ -4211,6 +4758,7 @@
         setStatus(msg, dupes.length || skipped || full ? 'warn' : 'info');
 
         addedYouTube.forEach(fetchYouTubeTitle);
+        addedSoundCloud.forEach(lookupSoundCloudRow);
         addedSuno.forEach(function (t) {
           if (isShortId(t.songUuid)) {
             resolveShortTrack(t, 'bg').then(function (ok) {
@@ -4492,6 +5040,8 @@
         const vid = youtubeIdOf(track);
         if (vid) return 'yt-' + vid;
         if (YT_ID_RE.test(su)) return 'yt-' + su.slice(3);
+        if (isSoundCloudId(su) || isScShortId(su)) return su;
+        if (ttype === 'soundcloud') return null;
         const normUrl = normalizePartyHttpUrl(track.canonicalUrl || track.url || track.originalUrl || '');
         if (ttype === 'suno') {
           const extracted = Slots.extractUuid(track.clipId)
@@ -4529,7 +5079,10 @@
           else canonicalUrl = normalizePartyHttpUrl(track.canonicalUrl || track.url || track.originalUrl || '');
         } else if (ttype === 'youtube') {
           canonicalUrl = vid ? 'https://www.youtube.com/watch?v=' + vid : normalizePartyHttpUrl(track.canonicalUrl || track.url || track.originalUrl || '');
+        } else if (ttype === 'soundcloud') {
+          canonicalUrl = SCB.soundCloudUrl(track);
         }
+        const scSlug = ttype === 'soundcloud' ? SCB.soundCloudSlug(su) : null;
         const dur = validDuration(track.durationSeconds) ? track.durationSeconds : null;
         const cover = typeof track.coverUrl === 'string' && /^https:\/\//.test(track.coverUrl) ? track.coverUrl : null;
         const entry = {
@@ -4537,8 +5090,8 @@
           songUuid: uuid || (vid ? 'yt-' + vid : su || key),
           trackType: ttype,
           source: ttype,
-          title: decodeEntities(String(track.title || '').trim()) || (vid ? 'YouTube · ' + vid : uuid ? placeholderTitle(uuid) : 'Untitled'),
-          artist: String(track.artist || '').trim() || (ttype === 'youtube' ? 'YouTube' : ttype === 'file' ? 'Local Audio' : DEFAULT_ARTIST),
+          title: decodeEntities(String(track.title || '').trim()) || (vid ? 'YouTube · ' + vid : uuid ? placeholderTitle(uuid) : scSlug ? scSlug.title : 'Untitled'),
+          artist: String(track.artist || '').trim() || (ttype === 'youtube' ? 'YouTube' : ttype === 'file' ? 'Local Audio' : scSlug ? scSlug.artist : DEFAULT_ARTIST),
           originalUrl: canonicalUrl,
           url: canonicalUrl,
           canonicalUrl: canonicalUrl,
@@ -4549,6 +5102,7 @@
           addedAt: typeof track.addedAt === 'number' && Number.isFinite(track.addedAt) ? track.addedAt : Date.now()
         };
         if (vid) entry.youtubeId = vid;
+        if (ttype === 'soundcloud' && isSoundCloudId(su)) entry.soundcloudUrl = canonicalUrl;
         if (shortMatch) entry.shortCode = shortMatch;
         return entry;
       }
@@ -5337,7 +5891,7 @@
           row.className = 'party-playlist-row rounded-xl bg-slate-950 border border-slate-800 p-2 flex items-center justify-between gap-2';
           row.dataset.partyKey = entry.key;
           const ttype = entry.trackType || 'suno';
-          const typeTag = ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : '';
+          const typeTag = ttype === 'file' ? ' · FILE' : ttype === 'youtube' ? ' · YT' : ttype === 'soundcloud' ? ' · SC' : '';
           const badge = '<span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30">#' + (idx + 1) + typeTag + '</span>';
           const syncedTag = ttype === 'suno' && entry.clipId && activePid && isClipSyncedToPlaylist(entry.clipId, activePid)
             ? '<span class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">✓ SUNO</span>'
@@ -5345,7 +5899,7 @@
             ? '<span class="party-blocked-tag shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold" title="Not sent to Suno: this song is unpublished, trashed or missing on suno.com">BLOCKED</span>'
             : '';
           const linkHtml = entry.url
-            ? '<a href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener noreferrer" class="tap shrink-0 inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YT ↗' : 'Suno ↗') + '</a>'
+            ? '<a href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener noreferrer" class="tap shrink-0 inline-flex items-center justify-center ' + BTN + 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">' + (ttype === 'youtube' ? 'YT ↗' : ttype === 'soundcloud' ? 'SC ↗' : 'Suno ↗') + '</a>'
             : '';
           row.innerHTML =
             '<div class="flex items-center gap-2 min-w-0 flex-1">' +
@@ -5491,6 +6045,22 @@
             btn.textContent = '▶ Resume';
           }
           v6Broadcast();
+        } else if (player.mode === 'soundcloud') {
+          const now = Date.now();
+          if (btn.dataset.paused === '1') {
+            startKeepAliveAudio();
+            player.scPaused = false;
+            v6.scTimeAt = now;
+            sendSoundCloud('play');
+            setPauseButton(false);
+          } else {
+            if (!player.scPaused) v6.scTime += Math.max(0, now - v6.scTimeAt) / 1000;
+            v6.scTimeAt = now;
+            player.scPaused = true;
+            sendSoundCloud('pause');
+            setPauseButton(true);
+          }
+          v6Broadcast();
         } else {
           setStatus('Use the Suno embed controls to pause or resume', 'info');
         }
@@ -5606,7 +6176,7 @@
       // v6 broadcast extensions: single authoritative host; stage is display-only.
       const B = window.AiuBroadcast;
       const stageChannel = B.channel();
-      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:5, offset:0, autoPace:true, autoAiCue:true, cueMemo:null, aiCache:null, aiTried:new Set(), aiBusy:new Set(), rcmdMarker:0, rcmdSeen:0, remoteTicks:0, remotePolling:false, remoteRing:[], remoteQueue:[], remoteRunning:false, remoteSig:'', remoteAnchor:0, remoteSentAt:0, remoteTimer:null, remotePosting:false, remoteHoldUntil:0, remoteFails:0, remoteRan:0};
+      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, scTime:0, scTimeAt:0, lyricTrack:'', pace:5, offset:0, autoPace:true, autoAiCue:true, cueMemo:null, aiCache:null, aiTried:new Set(), aiBusy:new Set(), rcmdMarker:0, rcmdSeen:0, remoteTicks:0, remotePolling:false, remoteRing:[], remoteQueue:[], remoteRunning:false, remoteSig:'', remoteAnchor:0, remoteSentAt:0, remoteTimer:null, remotePosting:false, remoteHoldUntil:0, remoteFails:0, remoteRan:0};
       const $v6 = id => document.getElementById(id);
       function v6Clock() {
         if (!state.nowPlaying || !player.mode || player.embedEnded) return {seconds:0,running:false,idle:!player.mode,ended:!!player.embedEnded};
@@ -5614,6 +6184,10 @@
         if (player.mode === 'youtube') {
           const ytRunning = !player.ytPaused && player.ytState !== 2 && player.ytState !== 3 && player.ytState !== 0;
           return {seconds:v6.ytTime+(ytRunning?Math.max(0,Date.now()-v6.ytTimeAt)/1000:0),running:ytRunning};
+        }
+        if (player.mode === 'soundcloud') {
+          const scRunning = !player.scPaused;
+          return {seconds:v6.scTime+(scRunning?Math.max(0,Date.now()-v6.scTimeAt)/1000:0),running:scRunning};
         }
         const elapsed=(Date.now()-(state.nowPlaying.startedAt||Date.now())-(player.embedPauseMs||0)-(player.embedPausedAt?Date.now()-player.embedPausedAt:0))/1000;
         return {seconds:Math.max(0,elapsed),running:!player.embedHold,estimated:true};
@@ -5903,31 +6477,34 @@
         v6RemoteSync();
       }
 
-      // One Suno or YouTube link -> a queued row, the same way the paste box builds it.
+      // One Suno, YouTube or SoundCloud link -> a queued row, the same way the paste box builds it.
       // `seed` carries what is already known (playlist expansion, inbox item) so no lookup is needed for it.
       // `hygiene` narrows the duplicate check for an inbox approval: { except: the item itself, pending: false }.
       function v6AddLink(link, seed, hygiene) {
         const parsed = parseAllSunoSubmissions(String(link || ''));
-        if (parsed.items.length !== 1) throw Error('Not a single Suno or YouTube song link');
+        if (parsed.items.length !== 1) throw Error('Not a single Suno, YouTube or SoundCloud song link');
         const item = parsed.items[0];
         seed = seed || {};
         const dup = findHygieneDuplicate(item.songUuid, hygiene && hygiene.except, hygiene);
         if (dup) throw Error('Already ' + dup.where + ': ' + dup.title);
         if (activeCount() >= MAX_QUEUE_TRACKS) throw Error('Queue full');
         const yt = item.kind === 'youtube';
+        const scSlug = item.trackType === 'soundcloud' ? SCB.soundCloudSlug(item.songUuid) : null;
+        const kind = yt ? 'youtube' : scSlug ? 'soundcloud' : 'suno';
         const title = typeof seed.title === 'string' && seed.title.trim() ? decodeEntities(seed.title).slice(0, 600) : '';
         const row = {
           id: typeof seed.id === 'string' && seed.id ? seed.id : newTrackId(),
           songUuid: item.songUuid,
-          trackType: yt ? 'youtube' : 'suno',
-          source: yt ? 'youtube' : 'suno',
-          title: title || (yt ? 'YouTube · ' + item.youtubeId : placeholderTitle(item.songUuid)),
-          artist: (typeof seed.artist === 'string' && seed.artist.trim() ? seed.artist : yt ? 'YouTube' : DEFAULT_ARTIST).slice(0, 600),
+          trackType: kind,
+          source: kind,
+          title: title || (yt ? 'YouTube · ' + item.youtubeId : scSlug ? scSlug.title : placeholderTitle(item.songUuid)),
+          artist: (typeof seed.artist === 'string' && seed.artist.trim() ? seed.artist : yt ? 'YouTube' : scSlug ? scSlug.artist : DEFAULT_ARTIST).slice(0, 600),
           originalUrl: item.originalUrl,
           status: 'queued',
           resolving: false
         };
         if (yt) { row.youtubeId = item.youtubeId; row.titled = true; }
+        else if (scSlug) { row.titled = true; if (item.soundcloudUrl) row.soundcloudUrl = item.soundcloudUrl; }
         else if (title) row.titled = true;
         if (validDuration(seed.durationSeconds)) row.durationSeconds = seed.durationSeconds;
         if (B.url(seed.coverUrl)) row.coverUrl = B.url(seed.coverUrl);
@@ -5943,6 +6520,7 @@
       // Fill in whatever a fresh row still lacks, in the background.
       function v6Lookup(row) {
         if (row.trackType === 'youtube') { if (row.title === 'YouTube · ' + row.youtubeId) fetchYouTubeTitle(row); }
+        else if (row.trackType === 'soundcloud') lookupSoundCloudRow(row);
         else if (isShortId(row.songUuid)) resolveShortTrack(row, 'bg');
         else fetchTitle(row, 'bg');
       }
@@ -5957,7 +6535,8 @@
           const epoch = hygieneEpoch;
           if (action !== 'reject') {
             const isYt = YT_ID_RE.test(item.songUuid || '');
-            if (!isYt && !UUID_RE_FULL.test(item.songUuid || '') && !SHORT_ID_RE.test(item.songUuid || '')) throw Error('Invalid submission song ID');
+            const isSc = isSoundCloudId(item.songUuid) || isScShortId(item.songUuid);
+            if (!isYt && !isSc && !UUID_RE_FULL.test(item.songUuid || '') && !SHORT_ID_RE.test(item.songUuid || '')) throw Error('Invalid submission song ID');
             row = item.local ? null : state.tracks.find(t => t.id === item.id);
             if (!row) {
               // v6.1.3: a request whose song is already on the deck or in tonight's set, or whose requester
@@ -5971,7 +6550,7 @@
             }
             if (!tossed) {
               if (!row) {
-                const link = item.originalUrl || (isYt ? 'https://www.youtube.com/watch?v=' + item.songUuid.slice(3) : 'https://suno.com/song/' + item.songUuid);
+                const link = item.originalUrl || (isYt ? 'https://www.youtube.com/watch?v=' + item.songUuid.slice(3) : isSc ? SCB.soundCloudUrl(item) : 'https://suno.com/song/' + item.songUuid);
                 row = v6AddLink(link, item.local ? Object.assign({}, item, { id: null }) : Object.assign({}, item, { subId: item.id }), { except: item, pending: false });
               }
               if (action === 'next') swapToUpNext(row.id);
@@ -6058,7 +6637,7 @@
           url: item.originalUrl,
           originalUrl: item.originalUrl,
           songUuid: item.songUuid,
-          title: item.kind === 'youtube' ? 'YouTube · ' + item.youtubeId : isShortId(item.songUuid) ? 'Suno link · ' + item.songUuid.slice(6) : 'Suno song · ' + item.songUuid.slice(0, 8),
+          title: item.kind === 'youtube' ? 'YouTube · ' + item.youtubeId : item.trackType === 'soundcloud' ? SCB.soundCloudSlug(item.songUuid).title : isShortId(item.songUuid) ? 'Suno link · ' + item.songUuid.slice(6) : 'Suno song · ' + item.songUuid.slice(0, 8),
           submittedBy: v6Plain(d.submittedBy, MAX_NAME) || 'Discord',
           blurb: v6Plain(d.blurb, MAX_BLURB) || null,
           capturedAt: at > 0 && Number.isFinite(at) ? Math.round(at) : Date.now()
@@ -6286,7 +6865,7 @@
             }
             if (track.resolving) { setStatus('Wait for current lookup before replacing URL', 'warn'); inp.value = track.originalUrl || ''; return; }
             const p = parseAllSunoSubmissions(value);
-            if (p.items.length !== 1) { setStatus('Enter one valid Suno or YouTube track link', 'warn'); inp.value = track.originalUrl || ''; return; }
+            if (p.items.length !== 1) { setStatus('Enter one valid Suno, YouTube or SoundCloud track link', 'warn'); inp.value = track.originalUrl || ''; return; }
             const item = p.items[0];
             if (findActiveDuplicate(item.songUuid, track)) { setStatus('Track already queued', 'warn'); inp.value = track.originalUrl || ''; return; }
             track.songUuid = item.songUuid;
@@ -6295,10 +6874,12 @@
             // A short link typed here is judged when it resolves: tonight's set does not stop it (the host's
             // call), a copy that is already playing or queued does.
             delete track.shortCode;
-            if (isShortId(item.songUuid)) track.hostRelinked = true;
+            delete track.scShortCode;
+            if (isAnyShortId(item.songUuid)) track.hostRelinked = true;
             else delete track.hostRelinked;
-            track.trackType = track.source = item.kind === 'youtube' ? 'youtube' : 'suno';
+            track.trackType = track.source = item.kind === 'youtube' ? 'youtube' : item.trackType === 'soundcloud' ? 'soundcloud' : 'suno';
             track.youtubeId = item.youtubeId || undefined;
+            track.soundcloudUrl = item.soundcloudUrl || undefined;
             track.coverUrl = null;
             track.durationSeconds = null;
             track.metaTried = false;
@@ -6307,6 +6888,18 @@
             saveState();
             renderQueue();
             if (track.trackType === 'youtube') { if (!track.hostOverride) fetchYouTubeTitle(track); }
+            else if (track.trackType === 'soundcloud') {
+              // A row re-pointed at SoundCloud takes the link's own words until the lookup answers.
+              if (!track.hostOverride) {
+                const slug = SCB.soundCloudSlug(track.songUuid);
+                track.title = slug.title;
+                track.artist = slug.artist;
+              }
+              track.titled = true;
+              saveState();
+              renderQueue();
+              lookupSoundCloudRow(track);
+            }
             else if (isShortId(track.songUuid)) resolveShortTrack(track, 'bg');
             else fetchTitle(track, 'bg', { requireDuration: true });
           });
@@ -7355,6 +7948,26 @@
           if (ytState === 0) onTrackEnded('youtube-ended'); // YT.PlayerState.ENDED === 0
         });
 
+        // SoundCloud widget postMessage bridge. Only the widget's own frame is listened to: its origin
+        // (https://w.soundcloud.com, or this page's origin where a test serves a stand-in) and its window.
+        const scFrame = document.getElementById('soundcloudEmbedFrame');
+        scFrame.addEventListener('load', function () {
+          if (player.mode !== 'soundcloud' || scFrame.getAttribute('src') === 'about:blank') return;
+          player.scLastBindAt = Date.now();
+          bindSoundCloud();
+        });
+        window.addEventListener('message', function (e) {
+          if (player.mode !== 'soundcloud') return;
+          const origin = String(e.origin || '');
+          if ((origin !== SC_WIDGET_ORIGIN && origin !== location.origin) || e.source !== scFrame.contentWindow) return;
+          let msg = e.data;
+          if (typeof msg === 'string') {
+            try { msg = JSON.parse(msg); } catch (err) { return; }
+          }
+          if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') return;
+          onSoundCloudMessage(msg.method, msg.value);
+        });
+
         window.addEventListener('pagehide', revokeObjectUrls);
         window.addEventListener('beforeunload', revokeObjectUrls);
 
@@ -7434,6 +8047,11 @@
         liveObjectUrls: function () { return activeObjectUrls.size; },
         validateHostAudioFile: validateHostAudioFile,
         parseLinks: parseAllSunoSubmissions,
+        soundcloud: {
+          embedSrc: soundcloudEmbedSrc,
+          seekTo: seekSoundCloud,
+          clock: function () { return { seconds: v6.scTime, at: v6.scTimeAt, paused: !!player.scPaused, ready: !!player.scReady, hasTime: !!player.scHasTime }; }
+        },
         testing: {
           expireClock: function () {
             if (player.mode !== 'embed' || player.embedEnded) return false;

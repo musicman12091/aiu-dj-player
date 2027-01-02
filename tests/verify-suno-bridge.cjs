@@ -134,7 +134,8 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     const releaseDeckRoutes = () => {
       holdDeckAsset = false;
       while (heldDeckRoutes.length) {
-        heldDeckRoutes.shift().fulfill({ status: 200, contentType: 'image/png', body: PNG }).catch(() => {});
+        const held = heldDeckRoutes.shift();
+        held.fulfill(held.request().resourceType() === 'script' ? { status: 200, contentType: 'text/javascript', body: '' } : { status: 200, contentType: 'image/png', body: PNG }).catch(() => {});
       }
     };
 
@@ -148,9 +149,19 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     await ctx.route('**/*', async (route) => {
       const req = route.request();
       const u = new URL(req.url());
-      if (holdDeckAsset && u.pathname.endsWith('/castle-ice.webp')) {
+      if (u.pathname === '/__hold_idle__' || (holdDeckAsset && (u.pathname.endsWith('/eclipse.webp') || u.pathname.endsWith('/castle-ice.webp')))) {
         heldDeckRoutes.push(route);
         return;
+      }
+      // The pre-existing deck tab must stay uninjected until the held routes are released. Chromium runs
+      // document_idle content scripts 200 ms after DOMContentLoaded whether or not images are still
+      // loading (and since ECLIPSE the deck no longer fetches castle-ice.webp at all), so a held image
+      // cannot do it. A held parser-blocking script at the end of <body> keeps DOMContentLoaded itself
+      // from firing: every deck script has run, but the deck boots only on release.
+      if (holdDeckAsset && u.hostname === '127.0.0.1' && u.searchParams.get('preexisting') === '1') {
+        const res = await route.fetch();
+        const html = (await res.text()).replace('</body>', '<script src="https://hold.invalid/__hold_idle__"></script></body>');
+        return route.fulfill({ response: res, body: html });
       }
       if (u.protocol === 'chrome-extension:' || u.hostname === '127.0.0.1') return route.continue();
 
@@ -290,8 +301,8 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
 
     const deck = await ctx.newPage();
     deck.on('pageerror', (e) => errors.push('deck: ' + e.message));
-    await deck.goto(BASE + '?preexisting=1', { waitUntil: 'domcontentloaded' });
-    await deck.locator('[data-view=party]').click();
+    // 'commit': DOMContentLoaded is held back (see ctx.route), so the deck's scripts have run but it has not booted.
+    await deck.goto(BASE + '?preexisting=1', { waitUntil: 'commit' });
     await until(deck, () => !!window.__aiuDeck);
     // Everything the deck sends to and hears from the bridge, for the checks below.
     await deck.evaluate(() => {
@@ -331,13 +342,19 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
 
     // Verify deck tab initially hasn't fired document_idle content script yet
     const preInjected = await deck.evaluate(() => document.documentElement.dataset.aiuSunoBridge || '');
-    assert.equal(preInjected, '', 'deck starts uninjected before document_idle while asset is held');
+    assert.equal(preInjected, '', 'deck starts uninjected before document_idle while asset is held (readyState ' + await deck.evaluate(() => document.readyState) + ', held routes ' + heldDeckRoutes.length + ')');
+    assert.equal(await deck.evaluate(() => document.readyState), 'loading', 'the deck tab is still before DOMContentLoaded');
 
     // Opening popup (or service worker ensureDeckTabs) auto-injects content-deck.js WITHOUT reloading deck!
     const popup = await ctx.newPage();
     popup.on('pageerror', (e) => errors.push('popup: ' + e.message));
     await popup.goto('chrome-extension://' + extId + '/popup.html');
     await until(popup, () => /Ready · Live Suno Playlist Sync active/.test(document.querySelector('#state').textContent));
+    // The bridge has asked for content-deck.js in the deck tab (chrome.scripting.executeScript also waits
+    // for document idle, so it lands once the tab is released). Let the deck boot, with no reload.
+    releaseDeckRoutes();
+    await deck.locator('[data-view=party]').waitFor({ state: 'visible', timeout: 15000 });
+    await deck.locator('[data-view=party]').click();
     await until(deck, () => document.documentElement.dataset.aiuSunoBridge === 'ready');
     await until(deck, () => /Bridge: Suno Ready|Bridge: Connected/.test(document.querySelector('#sunoBridgeBadge').textContent));
     assert.equal(await deck.locator('#btnSendSunoPlaylist').isDisabled(), false);

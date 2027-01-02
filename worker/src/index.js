@@ -2,6 +2,9 @@
 //
 // GET  /resolve?url=<suno link | short link | song id>  → song id + metadata (+ lyrics when the page has them)
 // GET  /resolve?url=https://suno.com/playlist/<id>       → { kind: "playlist", tracks: [...] } (public playlists, ≤ 75 songs)
+// GET  /resolve?url=<soundcloud.com track | on.soundcloud.com/<code> | soundcloud.app.goo.gl/<code>>
+//        → 3.8.0: { provider: "soundcloud", songUuid: "sc-<artist>/<track>", canonicalUrl, title, artist, coverUrl }
+//          (short links are followed to the track page; metadata is SoundCloud's public oEmbed)
 // GET  /stream?id=<song id>                             → Suno MP3 relayed with CORS + byte ranges
 // GET  /queue                                           → saved deck state (public read, cacheable for 10 s)
 // POST /queue   (header X-AIU-Host-Key)                 → save deck state (≤ 500 tracks)
@@ -31,9 +34,10 @@
 // Bindings: AIU_QUEUE_KV (KV namespace), AIU_HOST_KEY (secret), STREAM_ENABLED ("true" to relay audio; default off),
 // SUBMIT_GAP_SECONDS (optional, default 15: minimum gap between requests from one address),
 // UPLOADS_ENABLED ("true" turns on the draft /upload route; default off).
-// TEST_SUNO_ORIGIN / TEST_SUNO_API_ORIGIN / TEST_YT_ORIGIN / TEST_CDN_ORIGINS exist only for local tests; never set them in production.
+// TEST_SUNO_ORIGIN / TEST_SUNO_API_ORIGIN / TEST_YT_ORIGIN / TEST_SC_ORIGIN / TEST_SC_SHORT_ORIGIN / TEST_CDN_ORIGINS exist
+// only for local tests; never set them in production.
 
-const VERSION = '3.7.0';
+const VERSION = '3.8.0';
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const UUID_FULL = new RegExp('^' + UUID_SRC + '$');
 const SONG_PATH = new RegExp('/(?:song|embed)/(' + UUID_SRC + ')', 'i');
@@ -202,6 +206,9 @@ function origins(env) {
     suno: (env.TEST_SUNO_ORIGIN || 'https://suno.com').replace(/\/+$/, ''),
     sunoApi: (env.TEST_SUNO_API_ORIGIN || 'https://studio-api.prod.suno.com').replace(/\/+$/, ''),
     youtube: (env.TEST_YT_ORIGIN || 'https://www.youtube.com').replace(/\/+$/, ''),
+    soundcloud: (env.TEST_SC_ORIGIN || 'https://soundcloud.com').replace(/\/+$/, ''),
+    // Where a short link's first request goes in tests; in production each short host is fetched as itself.
+    soundcloudShort: env.TEST_SC_SHORT_ORIGIN ? String(env.TEST_SC_SHORT_ORIGIN).replace(/\/+$/, '') : '',
     cdn: env.TEST_CDN_ORIGINS
       ? String(env.TEST_CDN_ORIGINS).split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean)
       : ['https://cdn1.suno.ai', 'https://cdn2.suno.ai']
@@ -633,6 +640,11 @@ async function followShortLink(code, env) {
 
 async function handleResolve(url, env) {
   const input = url.searchParams.get('url') || url.searchParams.get('id') || '';
+  const scUrl = soundcloudUrlFrom(input);
+  if (scUrl) {
+    const sc = await resolveSoundCloud(scUrl, env);
+    return json(sc.body, sc.status);
+  }
   const c = classifyInput(input);
   const r = c.kind === 'playlist' ? await resolvePlaylist(c.uuid, env) : await resolveSong(input, env, url.origin);
   return json(r.body, r.status);
@@ -895,6 +907,142 @@ async function resolveYouTube(videoId, env) {
     coverUrl: 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg',
     durationSeconds: null
   };
+}
+
+// ---------- SoundCloud (3.8.0: /resolve only; playback is the deck's own widget iframe) ----------
+
+const SC_TRACK_HOSTS = ['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'];
+const SC_SHORT_HOSTS = ['on.soundcloud.com', 'soundcloud.app.goo.gl'];
+const SC_RESERVED = ['discover', 'stream', 'you', 'search', 'upload', 'settings'];
+const SC_LISTS = ['tracks', 'albums', 'likes', 'reposts', 'followers', 'following', 'popular-tracks', 'toptracks', 'comments'];
+const SC_TOKEN = /^s-[A-Za-z0-9]{1,60}$/;
+
+// A URL object when the input is on one of the SoundCloud hosts /resolve accepts, else null.
+function soundcloudUrlFrom(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 2048) return null;
+  let u;
+  try {
+    u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+  } catch (err) {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  return SC_TRACK_HOSTS.includes(host) || SC_SHORT_HOSTS.includes(host) ? u : null;
+}
+
+// soundcloud.com/<artist>/<track>[/s-<token>] → { songUuid, canonicalUrl }. Sets, profiles and site pages → { error }.
+function soundcloudTrack(u) {
+  const parts = u.pathname.split('/').filter(Boolean);
+  if (parts.length >= 2 && parts[1].toLowerCase() === 'sets') return { error: 'playlist' };
+  if (!parts.length || SC_RESERVED.includes(parts[0].toLowerCase())) return { error: 'not_a_song_link' };
+  const secret = u.searchParams.get('secret_token') || '';
+  const token = parts.length === 3 ? parts[2] : SC_TOKEN.test(secret) ? secret : '';
+  if (parts.length < 2 || parts.length > 3 || (parts.length === 3 && !SC_TOKEN.test(token))) return { error: 'not_a_song_link' };
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(parts[0]) || !/^[A-Za-z0-9_-]{1,200}$/.test(parts[1]) || SC_LISTS.includes(parts[1].toLowerCase())) {
+    return { error: 'not_a_song_link' };
+  }
+  const path = parts[0].toLowerCase() + '/' + parts[1].toLowerCase();
+  // utm_*, si and every other query parameter are dropped. A secret token keeps its case in the URL.
+  return {
+    songUuid: 'sc-' + (path + (token ? '/' + token : '')).toLowerCase(),
+    canonicalUrl: 'https://soundcloud.com/' + path + (token ? '/' + token : '')
+  };
+}
+
+// Follow a short link hop by hop. Only the SoundCloud short hosts are ever fetched; the first hop that
+// lands on soundcloud.com is read as the track, and a hop to any other host ends the lookup.
+async function followSoundCloud(start, env) {
+  let next = start;
+  for (let hop = 0; hop < 6; hop++) {
+    const host = next.hostname.toLowerCase();
+    if (SC_TRACK_HOSTS.includes(host)) return soundcloudTrack(next);
+    if (!SC_SHORT_HOSTS.includes(host)) return { error: 'not_soundcloud' };
+    const base = origins(env).soundcloudShort || 'https://' + host;
+    let res;
+    try {
+      res = await fetch(base + next.pathname + next.search, { redirect: 'manual', headers: { 'User-Agent': PAGE_UA, Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    } catch (err) {
+      return { error: 'short_link_unreachable', status: 502 };
+    }
+    const loc = res.headers.get('Location');
+    if (res.status >= 300 && res.status < 400 && loc) {
+      if (res.body) { try { await res.body.cancel(); } catch (err) { /* ignore */ } }
+      try {
+        next = new URL(loc, next);
+      } catch (err) {
+        return { error: 'short_link_unresolved', status: 502 };
+      }
+      continue;
+    }
+    if (res.ok) {
+      // Some short links answer with a page instead of a redirect: its canonical link names the track.
+      const html = await readCapped(res, 300000);
+      const m = html.match(/<link[^>]+rel=["']canonical["'][^>]*href=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+property=["']og:url["'][^>]*content=["']([^"']+)["']/i);
+      const found = m ? soundcloudUrlFrom(decodeEntities(m[1])) : null;
+      if (found && SC_TRACK_HOSTS.includes(found.hostname.toLowerCase())) return soundcloudTrack(found);
+      return { error: 'short_link_unresolved', status: 502 };
+    }
+    if (res.body) { try { await res.body.cancel(); } catch (err) { /* ignore */ } }
+    return { error: 'short_link_unresolved', status: res.status === 404 || res.status === 410 ? 404 : 502, upstreamStatus: res.status };
+  }
+  return { error: 'short_link_unresolved', status: 502, upstreamStatus: 'too_many_redirects' };
+}
+
+// Returns { status, body }. Title, artist and cover come from SoundCloud's public oEmbed; a track
+// oEmbed will not describe (private, removed) still resolves, with those three left null.
+async function resolveSoundCloud(u, env) {
+  const memoKey = 'sc:' + u.hostname.toLowerCase() + u.pathname + (u.searchParams.get('secret_token') ? '?' + u.searchParams.get('secret_token') : '');
+  const hit = resolveMemo.get(memoKey);
+  if (hit && Date.now() - hit.at < (hit.body.title ? RESOLVE_TTL_MS : RESOLVE_INCOMPLETE_TTL_MS)) {
+    return { status: 200, body: Object.assign({}, hit.body, { cached: true }) };
+  }
+  const t = await followSoundCloud(u, env);
+  if (t.error) {
+    const body = { ok: false, error: t.error, provider: 'soundcloud' };
+    if (t.upstreamStatus !== undefined) body.upstreamStatus = t.upstreamStatus;
+    return { status: t.status || 400, body: body };
+  }
+  let title = null;
+  let artist = null;
+  let coverUrl = null;
+  let metaStatus = 'unavailable';
+  try {
+    const res = await fetch(origins(env).soundcloud + '/oembed?format=json&url=' + encodeURIComponent(t.canonicalUrl), { headers: { Accept: 'application/json', 'User-Agent': UA } });
+    if (res.ok) {
+      const data = JSON.parse(await readCapped(res, 100000));
+      artist = cleanText(data && data.author_name, MAX_NAME) || null;
+      title = cleanText(data && data.title, 200) || null;
+      // oEmbed titles read "<track> by <artist>".
+      if (title && artist && title.length > artist.length + 4 && title.slice(-(artist.length + 4)) === ' by ' + artist) {
+        title = title.slice(0, -(artist.length + 4)).trim() || title;
+      }
+      const thumb = data && typeof data.thumbnail_url === 'string' ? data.thumbnail_url.slice(0, 600) : '';
+      coverUrl = /^https:\/\//.test(thumb) ? thumb : null;
+      metaStatus = 'ok';
+    } else if (res.body) {
+      try { await res.body.cancel(); } catch (err) { /* ignore */ }
+    }
+  } catch (err) {
+    // keep nulls
+  }
+  const body = {
+    ok: true,
+    provider: 'soundcloud',
+    trackType: 'soundcloud',
+    songUuid: t.songUuid,
+    canonicalUrl: t.canonicalUrl,
+    originalUrl: t.canonicalUrl,
+    title: title,
+    artist: artist,
+    coverUrl: coverUrl,
+    durationSeconds: null,
+    metaStatus: metaStatus
+  };
+  if (resolveMemo.size >= RESOLVE_CACHE_MAX) resolveMemo.delete(resolveMemo.keys().next().value);
+  resolveMemo.set(memoKey, { at: Date.now(), body: body });
+  return { status: 200, body: body };
 }
 
 // ---------- /stream ----------

@@ -28,7 +28,7 @@ function rows(id, list) {
       a.href = link;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      a.textContent = link.includes('suno.com/') ? 'Open in Suno ↗' : 'Open in YouTube ↗';
+      a.textContent = link.includes('suno.com/') ? 'Open in Suno ↗' : link.includes('soundcloud.com/') ? 'Open in SoundCloud ↗' : 'Open in YouTube ↗';
       row.append(a);
     }
     target.append(row);

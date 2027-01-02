@@ -9,10 +9,11 @@
   function inferTrackType(track) {
     if (track) {
       var s = track.source || track.trackType;
-      if (s === 'placeholder' || s === 'youtube' || s === 'file' || s === 'suno') return s;
+      if (s === 'placeholder' || s === 'youtube' || s === 'file' || s === 'suno' || s === 'soundcloud') return s;
     }
     var uuid = (track && track.songUuid) || '';
     if (uuid.indexOf('yt-') === 0) return 'youtube';
+    if (uuid.indexOf('sc-') === 0 || uuid.indexOf('scshort-') === 0) return 'soundcloud';
     if (uuid.indexOf('file-') === 0) return 'file';
     return 'suno';
   }
@@ -41,6 +42,8 @@
       ? 'https://www.youtube.com/watch?v=' + track.youtubeId
       : ttype === 'file' || ttype === 'placeholder'
       ? ''
+      : ttype === 'soundcloud'
+      ? (track.soundcloudUrl || '')
       : (uuid ? 'https://suno.com/song/' + uuid : '');
     var dur = typeof track.durationSeconds === 'number' && isFinite(track.durationSeconds) && track.durationSeconds > 0
       ? track.durationSeconds
@@ -60,6 +63,7 @@
       blurb: track.blurb || null
     };
     if (track.youtubeId) out.youtubeId = track.youtubeId;
+    if (track.soundcloudUrl) out.soundcloudUrl = track.soundcloudUrl;
     if (track.fileName) out.fileName = track.fileName;
     if (track.fileMime) out.fileMime = track.fileMime;
     return out;
@@ -325,6 +329,9 @@
       var t = list[i];
       if (!t || typeof t !== 'object') continue;
       var ttype = inferTrackType(t);
+      // SoundCloud rows (sc-*, scshort-*) stay in the Party Playlist and Copy Full Setlist only: the Suno
+      // bridge payload (schema 15) carries neither the row nor a clip ID for them.
+      if (ttype === 'soundcloud' || /^(?:sc|scshort)-/.test(String(t.songUuid || t.key || ''))) continue;
       var url = ttype === 'file' || ttype === 'placeholder' ? '' : safeHttpUrl(t.canonicalUrl || t.url || t.originalUrl);
       var clipId = null;
       if (ttype === 'suno') {

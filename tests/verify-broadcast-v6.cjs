@@ -37,11 +37,11 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
   const frozenStatus = execFileSync('git', ['status', '--porcelain', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
   assert.equal(frozenDiff, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
   assert.equal(frozenStatus, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 untracked/dirty files');
-  assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.7\.0';/);
+  assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.8\.0';/);
   assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v18';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/, Worker 3.7.0, sw.js v18, 0 backdrop-filter blur');
+  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/, Worker 3.8.0, sw.js v18, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
@@ -54,6 +54,12 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     if (process.env.AIU_REMOTE_ONLY === '1') {
       await remoteE2E(browser);
       console.log('SUMMARY v6 broadcast (remote only): ' + passed.length + ' groups passed');
+      return;
+    }
+    // AIU_SC_ONLY=1 runs just the SoundCloud check.
+    if (process.env.AIU_SC_ONLY === '1') {
+      await soundcloudE2E(browser);
+      console.log('SUMMARY v6 broadcast (SoundCloud only): ' + passed.length + ' groups passed');
       return;
     }
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
@@ -1525,6 +1531,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     ok('no page errors and no overflow at 412x915 and 1280x720');
     await ctx.close();
     await remoteE2E(browser);
+    await soundcloudE2E(browser);
     console.log('SUMMARY v6 broadcast: ' + passed.length + ' groups passed (screenshots in scratch/)');
   } finally {
     await browser.close();
@@ -1838,4 +1845,333 @@ async function remoteE2E(browser) {
   assert.ok(await pc.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow on the PC at 1280x720');
   await pcCtx.close();
   ok('remote: phone reload / hide / close = 0 PC glitch (same song, same embed, 0 reloads, 0 writes), 0 page errors');
+}
+
+/* SoundCloud (deck + Worker 3.8.0), end to end. The widget is a local stand-in served at
+   https://w.soundcloud.com/player/ that speaks the real widget's postMessage protocol: it announces
+   'ready', records every { method, value } it is sent, answers getDuration, and emits the events the
+   test asks for. soundcloud.com/oembed (asked by the page itself) and the Worker's own SoundCloud
+   lookups are fixtures too. Nothing reaches SoundCloud and no audio is played. */
+async function soundcloudE2E(browser) {
+  const S = await loadWorker(REPO);
+  const FIRST = 'https://soundcloud.com/fixture-artist/first-song', SECOND = 'https://soundcloud.com/fixture-artist/second-song';
+  const SLUG = 'https://soundcloud.com/slug-artist/no-meta-track', DANA1 = 'https://soundcloud.com/dana-artist/dana-one';
+  const LONG_TITLE = 'First Song With A Deliberately Long Stage Title For SoundCloud'; // 62 characters: the "long" title tier
+  const COVER1 = 'https://i1.sndcdn.com/artworks-first-t500x500.jpg', COVER2 = 'https://i1.sndcdn.com/artworks-second-t500x500.jpg';
+  const widgetSrc = (link, play) => 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(link) + '&auto_play=' + (play ? 'true' : 'false') + '&visual=true&show_teaser=false&buying=false&sharing=false&download=false';
+  const WIDGET = '<!doctype html><script>window.commands=[];window.bound=[];' +
+    'addEventListener("message",function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}commands.push(m);' +
+    'if(m.method==="addEventListener")bound.push(m.value);' +
+    'if(m.method==="getDuration")parent.postMessage(JSON.stringify({method:"getDuration",value:30000}),"*")});' +
+    'window.emit=function(method,value){parent.postMessage(JSON.stringify(value===undefined?{method:method}:{method:method,value:value}),"*")};' +
+    'emit("ready")</script>';
+  // The Worker knows two of the tracks; the first is also listed there, with a title the deck must not end up using.
+  S.scTracks.set('/fixture-artist/first-song', { title: 'WORKER COPY by Worker Artist', author_name: 'Worker Artist' });
+  S.scTracks.set('/fixture-artist/second-song', { title: 'Second Song by Worker Artist', author_name: 'Worker Artist', thumbnail_url: COVER2 });
+  S.scShortLinks.set('ScShort01', SECOND + '?si=abc&utm_source=clipboard&utm_medium=text&utm_campaign=social_sharing');
+  S.scShortLinks.set('ScDup0001', 'https://soundcloud.com/Fixture-Artist/First-Song?si=zzz');
+  S.scShortLinks.set('ScDana001', DANA1 + '?si=1');
+  S.scShortLinks.set('ScDana002', 'https://soundcloud.com/dana-artist/dana-two?si=2');
+
+  const sCalls = [], sErrors = [], directOembed = [], phoneRequests = [];
+  let resolveGate = null, resolveHeld = 0;
+  const wire = async (c, who) => {
+    c.on('page', (p) => p.on('pageerror', (e) => sErrors.push(who + ': ' + e.message)));
+    await c.route('**/*', async (route) => {
+      const req = route.request(), u = new URL(req.url());
+      if (who === 'phone') phoneRequests.push(u.hostname + u.pathname);
+      if (u.hostname === '127.0.0.1') return route.continue();
+      if (u.hostname.endsWith('workers.dev')) {
+        if (u.pathname === '/resolve' && resolveGate && String(u.searchParams.get('url')).includes(resolveGate.code)) {
+          resolveHeld += 1;
+          await resolveGate.open;
+        }
+        return fulfillFromWorker(route, S, sCalls, BASE);
+      }
+      // The page's own oEmbed request: SoundCloud describes the first track and refuses the rest.
+      if (u.hostname === 'soundcloud.com' && u.pathname === '/oembed') {
+        const asked = String(u.searchParams.get('url'));
+        directOembed.push(asked);
+        if (asked === FIRST) return route.fulfill({ status: 200, json: { title: LONG_TITLE + ' by Direct Artist', author_name: 'Direct Artist', thumbnail_url: COVER1 }, headers: { 'access-control-allow-origin': '*' } });
+        return route.fulfill({ status: 403, json: {}, headers: { 'access-control-allow-origin': '*' } });
+      }
+      if (u.hostname === 'w.soundcloud.com' && u.pathname === '/player/') return route.fulfill({ contentType: 'text/html', body: WIDGET });
+      if (u.hostname.includes('youtube.com') && u.pathname.startsWith('/oembed')) return route.fulfill({ status: 200, json: {}, headers: { 'access-control-allow-origin': '*' } });
+      if (u.hostname.includes('youtube.com')) return route.fulfill({ contentType: 'text/html', body: '<script>window.commands=[];addEventListener("message",e=>{commands.push(e.data)})</script>' });
+      if (/\.(jpe?g|png|webp)$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+      if (req.resourceType() === 'script' || /\.m?js$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
+      return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><p>Provider fixture (test only)</p>' });
+    });
+  };
+  const until = async (what, fn, ms) => {
+    const end = Date.now() + (ms || 20000);
+    let last;
+    for (;;) {
+      try { last = await fn(); } catch (e) { last = 'error: ' + e.message.split('\n')[0]; }
+      if (last === true) return;
+      if (Date.now() > end) throw new Error('timed out waiting for ' + what + ' (last: ' + JSON.stringify(last) + ')');
+      await sleep(150);
+    }
+  };
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  await wire(ctx, 'pc');
+  const host = await ctx.newPage();
+  await host.goto(BASE);
+  await host.waitForFunction(() => !!window.__aiuDeck);
+  const state = () => host.evaluate(() => window.__aiuDeck.getState());
+  const row = async (songUuid) => (await state()).tracks.find((t) => t.songUuid === songUuid);
+  const src = (id) => host.locator('#' + id).getAttribute('src');
+  const view = (name) => host.locator('button[data-view=' + name + ']').click();
+  // The widget stand-in currently in #soundcloudEmbedFrame, once its script has run.
+  const widget = async (page) => {
+    for (let i = 0; i < 100; i++) {
+      const f = (page || host).frames().find((x) => x.url().startsWith('https://w.soundcloud.com/player/'));
+      if (f) {
+        try {
+          await f.waitForFunction(() => Array.isArray(window.commands), null, { polling: 100, timeout: 2000 });
+          return f;
+        } catch (e) { /* the frame is between documents: look again */ }
+      }
+      await sleep(100);
+    }
+    throw new Error('the SoundCloud widget frame never loaded');
+  };
+  const emit = async (method, value, page) => (await widget(page)).evaluate(([m, v]) => window.emit(m, v === null ? undefined : v), [method, value === undefined ? null : value]);
+  const sent = async (method, value, page) => (await widget(page)).waitForFunction(([m, v]) => window.commands.some((c) => c.method === m && (v === null || c.value === v)), [method, value === undefined ? null : value], { polling: 100 });
+  const forget = async (page) => (await widget(page)).evaluate(() => { window.commands.length = 0; });
+  const scClock = () => host.evaluate(() => window.__aiuDeck.soundcloud.clock());
+
+  // ---- paste: full link, short link, slug-only track, a set, a site page, and a short link to a track already queued
+  const pasted = [
+    'https://soundcloud.com/Fixture-Artist/First-Song?utm_source=clipboard&utm_medium=text&utm_campaign=social_sharing&si=abc123',
+    'https://suno.com/song/' + A,
+    'https://on.soundcloud.com/ScShort01',
+    'https://www.youtube.com/watch?v=' + YT,
+    'https://m.soundcloud.com/slug-artist/no-meta-track',
+    'https://soundcloud.com/fixture-artist/sets/an-album',
+    'https://soundcloud.com/discover',
+    'https://on.soundcloud.com/ScDup0001'
+  ].join('\n');
+  const parsed = await host.evaluate((text) => window.__aiuDeck.parseLinks(text), pasted);
+  assert.deepEqual(parsed.rejected, { playlist: 1, other: 1 }, 'the set counts as a playlist, /discover as a non-song link');
+  assert.deepEqual(parsed.items.map((i) => i.songUuid), [A, 'yt-' + YT, 'sc-fixture-artist/first-song', 'scshort-ScShort01', 'sc-slug-artist/no-meta-track', 'scshort-ScDup0001']);
+  await host.locator('#inputSunoUrl').fill(pasted);
+  await host.locator('#btnFetchAndSubmit').click();
+  await until('the SoundCloud rows to settle', async () => {
+    const st = await state();
+    const first = st.tracks.find((t) => t.songUuid === 'sc-fixture-artist/first-song');
+    return (st.tracks.length === 5 && !!first && first.title === LONG_TITLE && st.tracks.some((t) => t.songUuid === 'sc-fixture-artist/second-song') && !st.tracks.some((t) => t.resolving)) || st.tracks.map((t) => t.songUuid + ' | ' + t.title);
+  });
+  await until('the slug-only track to have asked the Worker', async () => sCalls.some((c) => c.path === '/resolve' && c.search.includes(encodeURIComponent(SLUG))));
+  await sleep(300);
+  let st = await state();
+  assert.deepEqual(st.tracks.map((t) => [t.songUuid, t.trackType, t.status]), [
+    ['sc-fixture-artist/first-song', 'soundcloud', 'queued'], [A, 'suno', 'queued'], ['sc-fixture-artist/second-song', 'soundcloud', 'queued'],
+    ['yt-' + YT, 'youtube', 'queued'], ['sc-slug-artist/no-meta-track', 'soundcloud', 'queued']
+  ]);
+  const pick = (t) => [t.source, t.soundcloudUrl, t.originalUrl, t.title, t.artist, t.coverUrl || null];
+  assert.deepEqual(pick(st.tracks[0]), ['soundcloud', FIRST, FIRST, LONG_TITLE, 'Direct Artist', COVER1], 'first: SoundCloud\'s own oEmbed, tracking parameters dropped');
+  assert.deepEqual(pick(st.tracks[2]).concat(st.tracks[2].scShortCode), ['soundcloud', SECOND, SECOND, 'Second Song', 'Worker Artist', COVER2, 'ScShort01'], 'short link: resolved and described by the Worker');
+  assert.deepEqual(pick(st.tracks[4]), ['soundcloud', SLUG, SLUG, 'No Meta Track', 'Slug Artist', null], 'no oEmbed anywhere: the link\'s own words');
+  assert.ok(directOembed.includes(FIRST) && directOembed.includes(SLUG), 'the page asks soundcloud.com/oembed first: ' + directOembed);
+  assert.ok(!sCalls.some((c) => c.path === '/resolve' && c.search.includes(encodeURIComponent(FIRST))), 'a track oEmbed described is not sent to the Worker');
+  assert.deepEqual(sCalls.filter((c) => c.path === '/resolve' && c.search.includes('no-meta-track')).map((c) => c.status), [200]);
+  assert.equal(await host.evaluate(() => window.__aiuDeck.hygieneTossed()), 1, 'the short link to a track already queued was tossed after it resolved (Block Repeats)');
+  assert.match(await host.locator('#statusText').textContent(), /Tossed duplicate SoundCloud link: already (Up Next|in Active Playlist) — /);
+  assert.match(await host.locator('#preCueSlot').innerText(), /· SC/, 'Up Next carries the SC badge');
+  assert.match(await host.locator('.playlist-row').filter({ hasText: 'Second Song' }).first().innerText(), /#\d+ · SC/, 'Active Playlist rows carry the SC badge');
+  assert.match(await host.locator('.playlist-row').filter({ hasText: 'YouTube' }).first().innerText(), /#\d+ · YT/);
+  assert.deepEqual(await host.evaluate(() => [window.__aiuDeck.sunoBridgeSchema, document.documentElement.dataset.partyPlaylistVersion]), [15, 'v15']);
+  ok('soundcloud: paste parses track / short / set / site links, metadata falls back oEmbed -> Worker -> slug, duplicate short link tossed, SC badge');
+
+  // ---- play: the widget mounts with the exact src, every event is bound, the other players are blank
+  await host.locator('#btnAdvanceNext').click();
+  await host.waitForFunction(() => document.querySelector('#soundcloudEmbedFrame').getAttribute('src') !== 'about:blank');
+  assert.equal(await src('soundcloudEmbedFrame'), widgetSrc(FIRST, true));
+  assert.equal(await host.locator('#soundcloudEmbedFrame').getAttribute('allow'), 'autoplay; encrypted-media');
+  assert.deepEqual([await host.locator('#soundcloudWrap').isVisible(), await host.locator('#embedWrap').isHidden(), await host.locator('#youtubeWrap').isHidden()], [true, true, true]);
+  assert.deepEqual([await src('sunoEmbedFrame'), await src('youtubeEmbedFrame'), await host.locator('#nativeAudioPlayer').getAttribute('src')], ['about:blank', 'about:blank', null]);
+  for (const name of ['ready', 'play', 'pause', 'playProgress', 'finish', 'error']) await sent('addEventListener', name);
+  await sent('getDuration');
+  await host.waitForFunction(() => window.__aiuDeck.getState().nowPlaying.durationSeconds === 30);
+  assert.equal((await scClock()).ready, true);
+  await emit('play', { currentPosition: 0, relativePosition: 0 });
+  await emit('playProgress', { currentPosition: 12000, relativePosition: 0.4, loadedProgress: 1 });
+  await until('the deck clock to follow playProgress', async () => { const c = await scClock(); return (c.seconds === 12 && c.hasTime && !c.paused) || c; });
+  assert.equal((await host.evaluate(() => window.__aiuDeck.playbackStatus())).devicePlayback, 'soundcloud');
+  ok('soundcloud: widget src, allow="autoplay; encrypted-media", 6 events + getDuration bound by postMessage, duration and playProgress drive the clock');
+
+  // ---- stage: cover art on #stageArt, no video frame, long-title tier intact
+  const stage = await ctx.newPage();
+  await stage.goto(BASE + 'stage.html');
+  await stage.waitForFunction((t) => document.querySelector('#stageTitle').textContent === t, LONG_TITLE);
+  await stage.waitForFunction((c) => document.querySelector('#stageArt').src === c, COVER1);
+  assert.deepEqual(await stage.evaluate(() => [document.querySelector('#stageArtist').textContent, document.querySelector('#stageTitle').dataset.len, document.querySelector('#stageArt').hidden, document.querySelector('#stageYoutubeWrap').hidden, document.querySelector('#stageYoutubeFrame').getAttribute('src')]),
+    ['Direct Artist', 'long', false, true, 'about:blank']);
+  await stage.waitForFunction(() => document.querySelector('#stageStatus').textContent === 'NOW PLAYING');
+  assert.equal(await stage.locator('iframe[src*="soundcloud"]').count(), 0, 'the stage never loads a SoundCloud player');
+  ok('soundcloud: stage shows coverUrl on #stageArt, hides #stageYoutubeWrap, keeps the long-title tier');
+
+  // ---- pause / resume / seek by postMessage; only the widget frame is listened to
+  const playingSrc = await src('soundcloudEmbedFrame');
+  const npFirst = (await state()).nowPlaying.id;
+  await host.bringToFront();
+  await forget();
+  await host.locator('#btnPauseResume').click();
+  await sent('pause');
+  assert.deepEqual([(await host.locator('#btnPauseResume').textContent()).trim(), (await scClock()).paused, await src('soundcloudEmbedFrame')], ['▶ Resume', true, playingSrc]);
+  await stage.waitForFunction(() => document.querySelector('#stageStatus').textContent === 'PAUSED / CUED');
+  await host.locator('#btnPauseResume').click();
+  await sent('play');
+  assert.deepEqual([(await host.locator('#btnPauseResume').textContent()).trim(), (await scClock()).paused], ['Ⅱ Pause', false]);
+  await emit('pause', { currentPosition: 15000 }); // paused inside the widget itself
+  await until('a pause inside the widget to reach the deck', async () => { const c = await scClock(); return (c.paused && c.seconds === 15) || c; });
+  assert.equal((await host.locator('#btnPauseResume').textContent()).trim(), '▶ Resume');
+  await emit('play', { currentPosition: 15000 });
+  await until('a play inside the widget to reach the deck', async () => !(await scClock()).paused);
+  await host.evaluate(() => window.__aiuDeck.soundcloud.seekTo(5000));
+  await sent('seekTo', 5000);
+  assert.equal((await scClock()).seconds, 5);
+  await host.evaluate(() => window.postMessage(JSON.stringify({ method: 'finish' }), '*'));
+  await sleep(300);
+  assert.deepEqual([(await state()).nowPlaying.id, await host.evaluate(() => window.__aiuDeck.player.embedEnded), await src('soundcloudEmbedFrame')], [npFirst, false, playingSrc], 'a finish not sent by the widget frame is ignored');
+  ok('soundcloud: Pause / Resume / seekTo(ms) by postMessage keep the frame; widget play / pause events update the deck; forged finish ignored');
+
+  // ---- finish -> Auto-Next; strict mutual exclusion with Suno, YouTube and back
+  await host.locator('#btnAutoToggle').click();
+  assert.equal(await host.evaluate(() => window.__aiuDeck.autoNext()), true);
+  await emit('finish');
+  await host.waitForFunction((a) => { const np = window.__aiuDeck.getState().nowPlaying; return !!np && np.songUuid === a; }, A);
+  await host.waitForFunction((a) => document.querySelector('#sunoEmbedFrame').src.includes(a), A);
+  assert.deepEqual([await src('soundcloudEmbedFrame'), await host.locator('#soundcloudWrap').isHidden(), await host.locator('#embedWrap').isVisible()], ['about:blank', true, true], 'Suno playing: the SoundCloud frame is blank');
+  assert.equal((await row('sc-fixture-artist/first-song')).status, 'played');
+  // Play Next walks the rest of the set in order: SoundCloud, YouTube, SoundCloud.
+  const playNext = async (songUuid) => {
+    assert.equal((await state()).preCue.songUuid, songUuid, 'Up Next before Play Next');
+    await host.locator('#btnAdvanceNext').click();
+    await host.waitForFunction((id) => { const np = window.__aiuDeck.getState().nowPlaying; return !!np && np.songUuid === id; }, songUuid);
+  };
+  await playNext('sc-fixture-artist/second-song');
+  await host.waitForFunction(() => document.querySelector('#soundcloudEmbedFrame').getAttribute('src') !== 'about:blank');
+  assert.deepEqual([await src('soundcloudEmbedFrame'), await src('sunoEmbedFrame'), await src('youtubeEmbedFrame')], [widgetSrc(SECOND, true), 'about:blank', 'about:blank'], 'SoundCloud playing: Suno and YouTube are blank');
+  await stage.waitForFunction((c) => document.querySelector('#stageArt').src === c && document.querySelector('#stageTitle').textContent === 'Second Song' && !document.querySelector('#stageTitle').dataset.len, COVER2);
+  await playNext('yt-' + YT);
+  await host.waitForFunction(() => document.querySelector('#youtubeEmbedFrame').src.includes('enablejsapi=1'));
+  assert.deepEqual([await src('soundcloudEmbedFrame'), await src('sunoEmbedFrame'), await host.locator('#soundcloudWrap').isHidden()], ['about:blank', 'about:blank', true], 'YouTube playing: the SoundCloud frame is blank');
+  await stage.waitForFunction(() => document.querySelector('#stageYoutubeWrap').hidden === false);
+  await playNext('sc-slug-artist/no-meta-track');
+  await host.waitForFunction(() => document.querySelector('#soundcloudEmbedFrame').getAttribute('src') !== 'about:blank');
+  assert.deepEqual([await src('soundcloudEmbedFrame'), await src('youtubeEmbedFrame'), await host.locator('#youtubeWrap').isHidden()], [widgetSrc(SLUG, true), 'about:blank', true]);
+  await stage.waitForFunction(() => document.querySelector('#stageYoutubeWrap').hidden === true && document.querySelector('#stageArt').hidden === false && document.querySelector('#stageTitle').textContent === 'No Meta Track');
+  assert.equal(await stage.locator('#stageYoutubeFrame').getAttribute('src'), 'about:blank', 'the stage drops the YouTube mirror when SoundCloud follows it');
+  ok('soundcloud: widget finish -> Auto-Next (soundcloud-ended); one player at a time across SoundCloud, Suno and YouTube; stage follows');
+
+  // ---- no finish event: the wall clock ends the track; with nothing queued it re-mounts paused
+  await sent('getDuration');
+  await host.waitForFunction(() => window.__aiuDeck.getState().nowPlaying.durationSeconds === 30);
+  const npSlug = (await state()).nowPlaying.id;
+  await emit('play', { currentPosition: 29000 });
+  await emit('playProgress', { currentPosition: 29800, relativePosition: 0.99 });
+  await host.waitForFunction(() => window.__aiuDeck.player.embedEnded === true, null, { timeout: 15000 });
+  assert.deepEqual([await host.evaluate(() => window.__aiuDeck.player.endedReason), (await state()).nowPlaying.id, await src('soundcloudEmbedFrame')], ['queue-end', npSlug, widgetSrc(SLUG, false)], 'the last track ends on the wall clock and is re-mounted without autoplay');
+  await emit('finish'); // a late finish from the re-mounted widget changes nothing
+  await sleep(300);
+  assert.equal((await state()).nowPlaying.id, npSlug);
+  ok('soundcloud: wall-clock fallback ends a track whose finish never arrives; queue end re-mounts auto_play=false');
+
+  // ---- Party Playlist keeps sc-* (Copy Full Setlist); the Suno bridge payload skips them
+  const party = await host.evaluate(() => {
+    const list = window.__aiuDeck.partyPlaylist();
+    const payload = window.AiuSlots.buildPlayedSunoPayload(list);
+    return { list: list.map((e) => [e.key, e.trackType, e.url]), clipIds: payload.sunoClipIds, sources: payload.tracks.map((t) => t.source), text: window.AiuSlots.formatPlayedSetlistText(list, 'Set') };
+  });
+  assert.deepEqual(party.list, [['sc-fixture-artist/first-song', 'soundcloud', FIRST], [A, 'suno', 'https://suno.com/song/' + A], ['sc-fixture-artist/second-song', 'soundcloud', SECOND], ['yt-' + YT, 'youtube', 'https://www.youtube.com/watch?v=' + YT]]);
+  assert.deepEqual([party.clipIds, party.sources], [[A], ['suno', 'youtube']], 'buildPlayedSunoPayload skips sc-* rows');
+  assert.ok(party.text.includes('1. ' + LONG_TITLE + ' — Direct Artist | ' + FIRST) && party.text.includes('3. Second Song — Worker Artist | ' + SECOND), party.text);
+  await view('queue');
+  assert.match(await host.locator('.party-playlist-row').first().innerText(), /#1 · SC/);
+  ok('soundcloud: sc-* rows are stored in partyPlaylist and Copy Full Setlist, skipped by the Suno bridge payload (schema 15 / v15)');
+
+  // ---- 1-Track Limit: a short link that resolves after the limit is back ON is evicted
+  if (await host.evaluate(() => window.__aiuDeck.onePerUser())) await host.locator('#btnOnePerUser').click();
+  assert.equal(await host.evaluate(() => window.__aiuDeck.onePerUser()), false);
+  let openResolve;
+  resolveGate = { code: 'ScDana002', open: new Promise((r) => { openResolve = r; }) };
+  await host.evaluate(() => {
+    const send = (url) => window.postMessage({ type: 'AIU_DISCORD_CAPTURE', url: url, submittedBy: 'Dana' }, location.origin);
+    send('https://on.soundcloud.com/ScDana001');
+    send('https://on.soundcloud.com/ScDana002?si=x');
+  });
+  await view('inbox');
+  await until('both SoundCloud captures to reach the Bot Inbox', async () => (await host.locator('#v6InboxList .v6-inbox-row').count()) === 2);
+  assert.match(await host.locator('#v6InboxList').innerText(), /SoundCloud link · ScDana001[\s\S]*SoundCloud link · ScDana002/);
+  const tossedBefore = await host.evaluate(() => window.__aiuDeck.hygieneTossed());
+  await host.locator('#v6InboxList .v6-inbox-row').filter({ hasText: 'ScDana001' }).getByRole('button', { name: 'Approve' }).click();
+  await until('Dana\'s first link to resolve', async () => { const t = await row('sc-dana-artist/dana-one'); return (!!t && t.status === 'queued' && t.submittedBy === 'Dana' && t.title === 'Dana One' && t.soundcloudUrl === DANA1) || t || null; });
+  await host.locator('#v6InboxList .v6-inbox-row').filter({ hasText: 'ScDana002' }).getByRole('button', { name: 'Approve' }).click();
+  await until('Dana\'s second link to wait on its lookup', async () => resolveHeld === 1 && !!(await row('scshort-ScDana002')));
+  await view('queue');
+  await host.locator('#btnOnePerUser').click(); // back ON while the lookup is still out
+  assert.equal(await host.evaluate(() => window.__aiuDeck.onePerUser()), true);
+  openResolve();
+  resolveGate = null;
+  await until('the second link to be evicted', async () => { const s = await state(); return !s.tracks.some((t) => /ScDana002|dana-two/.test(t.songUuid)) || s.tracks.map((t) => t.songUuid); });
+  assert.equal(await host.evaluate(() => window.__aiuDeck.hygieneTossed()), tossedBefore + 1);
+  assert.equal(await host.locator('#statusText').textContent(), 'Tossed extra SoundCloud link from Dana: 1-Track Limit, one waiting track each');
+  assert.equal((await row('sc-dana-artist/dana-one')).status, 'queued', 'the track Dana already had waiting stays');
+  ok('soundcloud: short links from the Bot Inbox resolve through the Worker; post-resolve 1-Track Limit eviction');
+
+  // ---- reload: SoundCloud rows, Now Playing and the Party Playlist survive; nothing autoplays
+  await host.reload();
+  await host.waitForFunction(() => !!window.__aiuDeck);
+  st = await state();
+  assert.deepEqual([st.nowPlaying.songUuid, st.nowPlaying.trackType, st.nowPlaying.soundcloudUrl], ['sc-slug-artist/no-meta-track', 'soundcloud', SLUG]);
+  assert.deepEqual(st.tracks.filter((t) => t.trackType === 'soundcloud').map((t) => [t.songUuid, t.soundcloudUrl, t.status]), [
+    ['sc-fixture-artist/first-song', FIRST, 'played'], ['sc-fixture-artist/second-song', SECOND, 'played'], ['sc-slug-artist/no-meta-track', SLUG, 'playing'], ['sc-dana-artist/dana-one', DANA1, 'queued']
+  ]);
+  assert.deepEqual([await src('soundcloudEmbedFrame'), await src('sunoEmbedFrame'), await src('youtubeEmbedFrame')], ['about:blank', 'about:blank', 'about:blank']);
+  assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().filter((e) => e.trackType === 'soundcloud').map((e) => [e.key, e.url])), [['sc-fixture-artist/first-song', FIRST], ['sc-fixture-artist/second-song', SECOND]]);
+  ok('soundcloud: rows, Now Playing and Party Playlist entries survive a reload with their type and link');
+
+  // ---- ?remote=1: the phone mirrors a SoundCloud track, its taps drive the PC's widget, it stays silent
+  await view('share');
+  await host.locator('#v6Key').fill(KEY);
+  await host.locator('#v6Connect').click();
+  await host.waitForFunction(() => /Live set published/.test(document.querySelector('#v6LiveStatus').textContent));
+  const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  await wire(phoneCtx, 'phone');
+  const phone = await phoneCtx.newPage();
+  await phone.goto(BASE + '?remote=1');
+  await phone.locator('#remoteKey').fill(KEY);
+  await phone.locator('#remoteKeyForm button').tap();
+  await phone.waitForFunction(() => !!window.__aiuDeck.remote.view().state);
+  const phoneRow = (text) => phone.locator('#remoteQueue .remote-row').filter({ hasText: text });
+  await until('the phone to list the queued SoundCloud track', async () => (await phoneRow('Dana One').count()) === 1);
+  await phoneRow('Dana One').locator('[data-act=play_now]').tap();
+  await until('Play now to mount the widget on the PC', async () => (await src('soundcloudEmbedFrame')) === widgetSrc(DANA1, true) || (await src('soundcloudEmbedFrame')));
+  await emit('play', { currentPosition: 0 });
+  await emit('playProgress', { currentPosition: 7000, relativePosition: 0.2 });
+  await phone.waitForFunction(() => document.querySelector('#remoteNowTitle').textContent === 'Dana One');
+  await until('the phone to show the SoundCloud clock running with its length', async () => { const v = await phone.evaluate(() => window.__aiuDeck.remote.view()); return (v.position && v.position.running === true && v.position.dur === 30 && v.state.nowPlaying.trackType === 'soundcloud' && v.state.nowPlaying.songUuid === 'sc-dana-artist/dana-one') || v.position; });
+  const mirror = JSON.parse(S.kv.value('remote:state'));
+  assert.deepEqual([mirror.nowPlaying.trackType, mirror.nowPlaying.originalUrl, mirror.clock.running], ['soundcloud', DANA1, true]);
+  await forget();
+  await phone.locator('[data-remote-transport=pause_resume]').tap();
+  await sent('pause');
+  await until('the phone to show the pause', async () => { const p = await phone.evaluate(() => window.__aiuDeck.remote.view().position); return (p && p.running === false) || p; });
+  await phone.locator('[data-remote-transport=pause_resume]').tap();
+  await sent('play');
+  await until('the phone to show playback again', async () => { const p = await phone.evaluate(() => window.__aiuDeck.remote.view().position); return (p && p.running === true) || p; });
+  await phone.locator('#remoteAddText').fill('https://soundcloud.com/Phone-Artist/Phone-Track?si=fromphone');
+  await phone.locator('#remoteAddForm button').tap();
+  await until('the phone\'s SoundCloud link to be queued on the PC', async () => { const t = await row('sc-phone-artist/phone-track'); return (!!t && t.trackType === 'soundcloud' && t.status === 'queued' && t.soundcloudUrl === 'https://soundcloud.com/phone-artist/phone-track') || t || null; });
+  await until('the phone to list it', async () => (await phoneRow('Phone Track').count()) === 1);
+  assert.equal(await phone.evaluate(() => document.querySelectorAll('iframe, audio, video, embed, object').length), 0, 'the phone has no player element');
+  assert.deepEqual(phoneRequests.filter((h) => /soundcloud|sndcdn/.test(h)), [], 'the phone asks SoundCloud for nothing');
+  await phone.locator('[data-remote-transport=stop]').tap();
+  await until('Stop from the phone to blank the widget', async () => (await src('soundcloudEmbedFrame')) === 'about:blank');
+  assert.deepEqual(sErrors, [], 'no page errors on the PC, the stage or the phone');
+  await phoneCtx.close();
+  await ctx.close();
+  ok('soundcloud: ?remote=1 mirrors a SoundCloud track, Play now / Pause / Resume / Add / Stop run on the PC widget, phone stays silent, 0 page errors');
 }
