@@ -120,16 +120,36 @@ function tick(){
   setText(statusEl, !fresh?'HOST CONNECTION LOST':B.rehearsal?'REHEARSAL':snapshot.nowPlaying?(clock.running?(clock.estimated?'ON AIR · TIMED':'NOW PLAYING'):'PAUSED / CUED'):'AWAITING HOST');
   if(!fresh||!snapshot.nowPlaying)return;
   const settings=snapshot.lyrics||{}, speed=Number(settings.pace)||0;
-  if(!hasRealLyrics||speed<=0){if(lyrics.scrollTop!==0)lyrics.scrollTop=0;return;}
+  // Auto-fit: the host sends [[seconds, ratio01], ...] cues spread over the track (or timed by AI).
+  const cues=settings.auto!==false&&Array.isArray(settings.cues)&&settings.cues.length>=2?settings.cues:null;
+  if(!hasRealLyrics||(!cues&&speed<=0)){if(lyrics.scrollTop!==0)lyrics.scrollTop=0;return;}
   const maxScroll=lyrics.scrollHeight-lyrics.clientHeight;
   if(maxScroll<=0){if(lyrics.scrollTop!==0)lyrics.scrollTop=0;return;}
   const elapsed=Math.max(0,(clock.seconds||0)+(clock.running?(Date.now()-snapshot.issuedAt)/1000:0));
-  // Pace is pixels per second at a 1280-wide stage, where lyric text is 16.14px. Scaling by the
-  // rendered text size keeps the same reading speed in any window, including the portrait layout.
-  if(!lyricFontPx)lyricFontPx=parseFloat(getComputedStyle(lyrics).fontSize)||16.14;
-  const scale=lyricFontPx/16.14;
-  const target=Math.min(maxScroll,Math.max(0,(elapsed+(Number(settings.offset)||0))*speed*scale));
+  const at=elapsed+(Number(settings.offset)||0);
+  let target;
+  if(cues){
+    target=cueRatio(cues,at)*maxScroll;
+  }else{
+    // Manual pace is pixels per second at a 1280-wide stage, where lyric text is 16.14px. Scaling by
+    // the rendered text size keeps the reading speed in any window; the scale is capped at 1.15 so
+    // a large stage does not race ahead.
+    if(!lyricFontPx)lyricFontPx=parseFloat(getComputedStyle(lyrics).fontSize)||16.14;
+    const scale=Math.min(1.15,lyricFontPx/16.14);
+    target=at*speed*scale;
+  }
+  target=Math.min(maxScroll,Math.max(0,target));
   if(Math.abs(lyrics.scrollTop-target)>=0.5)lyrics.scrollTop=target;
+}
+// Scroll ratio (0..1) at `at` seconds: linear between cues, held before the first and after the last.
+function cueRatio(cues,at){
+  const n=cues.length, clamp=v=>Math.min(1,Math.max(0,Number(v)||0));
+  if(at<=cues[0][0])return clamp(cues[0][1]);
+  for(let i=1;i<n;i++){
+    const a=cues[i-1], b=cues[i];
+    if(at<=b[0]){const span=b[0]-a[0];return clamp(span>0?a[1]+(b[1]-a[1])*(at-a[0])/span:b[1]);}
+  }
+  return clamp(cues[n-1][1]);
 }
 B.listen(render);setInterval(tick,200);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});

@@ -756,6 +756,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <button id="btnOnePerUser" type="button" aria-pressed="true" data-state="on" title="1-Track Limit is ON — each requester gets one waiting track; their next request is accepted once theirs is Now Playing" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">1-Track Limit: ON</button>
+          <button id="btnBlockRepeats" type="button" aria-pressed="true" data-state="on" title="Block Repeats is ON — a song already in the set, played tonight or waiting in the Bot Inbox is tossed" class="theme-toggle px-2.5 rounded-lg text-[11px] font-bold border">Block Repeats: ON</button>
           <span id="hygieneTossCount" class="runtime-pill" title="Requests tossed this session: duplicates and extra tracks over the 1-Track Limit">Tossed: 0</span>
           <button type="button" class="hw-btn hw-btn-gold" id="btnCopyList" disabled>Copy List</button>
           <span id="queueLabel" class="text-[10px] uppercase font-semibold text-slate-400">Queue</span>
@@ -871,7 +872,7 @@
     </div>
 
   <aside id="v6Side" class="v6-stack">
-<section class="v6-panel v6-stack"><div class="eyebrow">Stage editorial</div><h2>Live metadata &amp; lyrics</h2><div class="v6-grid"><label>Title<input id="v6Title"></label><label>Artist / handle<input id="v6Artist"></label></div><label>Cover art HTTPS URL<input id="v6Cover" type="url"></label><label>Lyrics (empty = Instrumental)<textarea id="v6Lyrics" rows="6"></textarea></label><div class="v6-grid"><label>Scroll pace, px/s<input id="v6Pace" type="number" min="0" max="100" value="20"></label><label>Timing offset, seconds<input id="v6Offset" type="number" min="-600" max="600" value="0"></label></div><p class="eyebrow">Suno clock is estimated; adjust offset/pace while live. Native/YouTube use reported time.</p><button type="button" id="v6Apply" class="broadcast-button primary">Apply to stage</button></section>
+<section class="v6-panel v6-stack"><div class="eyebrow">Stage editorial</div><h2>Live metadata &amp; lyrics</h2><div class="v6-grid"><label>Title<input id="v6Title"></label><label>Artist / handle<input id="v6Artist"></label></div><label>Cover art HTTPS URL<input id="v6Cover" type="url"></label><label>Lyrics (empty = Instrumental)<textarea id="v6Lyrics" rows="6"></textarea></label><div class="v6-grid"><label>Scroll pace, px/s<input id="v6Pace" type="number" min="0" max="100" value="5"></label><label>Timing offset, seconds<input id="v6Offset" type="number" min="-600" max="600" value="0"></label></div><label><input type="checkbox" id="v6AutoPace" checked style="width:auto"> Auto-fit lyrics to track length</label><p class="eyebrow">Auto-fit spreads the lyrics over the track and holds on [Intro] / [Solo] / [Outro] sections; untick it to scroll at the manual pace. Suno clock is estimated; adjust offset while live. Native/YouTube use reported time.</p><details id="v6AiLyricsBox"><summary>AI lyric sync (OpenRouter)</summary><div class="v6-stack"><label>OpenRouter API key<input id="v6OpenRouterKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-..."></label><label>Model<input id="v6OpenRouterModel" value="google/gemini-2.5-flash" autocomplete="off" spellcheck="false"></label><label><input type="checkbox" id="v6AutoAiCue" checked style="width:auto"> Sync automatically when a track is cued or played</label><button type="button" id="v6RunAiCue" class="broadcast-button">Sync lyrics with AI</button><p id="v6AiCueStatus" role="status">Key stays in this browser; lyrics (and a local file's audio) go to openrouter.ai only.</p></div></details><button type="button" id="v6Apply" class="broadcast-button primary">Apply to stage</button></section>
 <section class="v6-panel v6-stack"><div class="eyebrow">Listener distribution</div><h2>Share Live Playlist</h2><label>Worker host key<input id="v6Key" type="password" autocomplete="off"></label><p class="eyebrow">Connect publishes this deck's current set to the existing public Worker queue.</p><button id="v6Connect" type="button" class="broadcast-button primary">Connect &amp; publish</button><p id="v6LiveStatus" role="status">Local only · not publishing</p><div class="v6-actions"><button type="button" id="v6CopyLink" class="broadcast-button">Copy Live Playlist Link</button><button type="button" id="v6CopyUrls" class="broadcast-button">Copy All Suno URLs</button><button type="button" id="v6OpenPlaylist" class="broadcast-button">Open playlist</button></div></section>
 <section class="v6-panel v6-stack"><div class="eyebrow">Submissions</div><h2>Bot Inbox</h2><label><input type="checkbox" id="v6AutoApprove" style="width:auto"> Auto-Approve</label><button type="button" id="v6RefreshInbox" class="broadcast-button">Refresh Inbox</button><p id="v6InboxStatus" role="status">Connect Worker to receive submissions</p><div id="v6InboxList"></div></section></aside>
 </main>
@@ -938,6 +939,15 @@
         publicOnlySuno: 'aiu_suno_public_only_v1',
         // Not in RESET_KEYS: the 1-Track Limit choice survives a deck Reset.
         onePerUser: 'aiu_hygiene_one_per_user_v1',
+        // Not in RESET_KEYS either: Block Repeats, lyric Auto-fit and the OpenRouter settings survive a deck Reset.
+        blockRepeats: 'aiu_hygiene_block_repeats_v1',
+        autoPace: 'aiu_lyric_autopace_v1',
+        // The OpenRouter key stays in this browser: it is sent to openrouter.ai only, never to the
+        // Worker, the stage snapshot or the public queue.
+        openRouterKey: 'aiu_openrouter_key_v1',
+        openRouterModel: 'aiu_openrouter_model_v1',
+        autoAiCue: 'aiu_lyric_ai_auto_v1',
+        lyricCues: 'aiu_lyric_cues_v1',
         syncMeta: 'aiu_sync_meta',
         writes: 'aiu_kv_writes'
       };
@@ -1040,6 +1050,7 @@
       let publicOnlySuno = true; // Unpublished Vault Shield (default ON): only published Suno songs reach the suno.com playlist.
       // v6.1.3 playlist hygiene.
       let onePerUser = true; // 1-Track Limit (default ON): one waiting track per requester until theirs is Now Playing.
+      let blockRepeats = true; // Block Repeats (default ON): OFF lets a song be requested and queued again; the 1-Track Limit still applies.
       const sessionPlayedUuids = new Set(); // "Tonight": songs that turned Played since this page booted. Boot-time Played history is never added.
       const hygienePlayedSeen = new Set(); // Row ids already counted as Played (boot history included), so each row is noted once.
       const hygieneTossedIds = new Set(); // Capture / inbox ids already counted, so a retried ack never counts twice.
@@ -1165,6 +1176,17 @@
         btn.title = onePerUser
           ? '1-Track Limit is ON — each requester gets one waiting track; their next request is accepted once theirs is Now Playing'
           : '1-Track Limit is OFF — a requester can have several tracks waiting (duplicate songs are still tossed)';
+      }
+
+      function syncBlockRepeatsToggle() {
+        const btn = document.getElementById('btnBlockRepeats');
+        if (!btn) return;
+        btn.textContent = 'Block Repeats: ' + (blockRepeats ? 'ON' : 'OFF');
+        btn.setAttribute('aria-pressed', blockRepeats ? 'true' : 'false');
+        btn.dataset.state = blockRepeats ? 'on' : 'off';
+        btn.title = blockRepeats
+          ? 'Block Repeats is ON — a song already in the set, played tonight or waiting in the Bot Inbox is tossed'
+          : 'Block Repeats is OFF — a song can be requested and queued again (the 1-Track Limit still applies)';
       }
 
       function renderHygieneTossCount() {
@@ -1650,6 +1672,8 @@
         syncPublicOnlySunoToggle();
         onePerUser = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.onePerUser));
         syncOnePerUserToggle();
+        blockRepeats = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.blockRepeats));
+        syncBlockRepeatsToggle();
         renderHygieneTossCount();
         loadSunoSyncState();
         loadPartyPlaylist();
@@ -2257,6 +2281,7 @@
 
       // Is this song already waiting or playing? (Pending, Playlist or Now Playing)
       function findActiveDuplicate(songUuid, exceptTrack) {
+        if (!blockRepeats) return null; // Block Repeats OFF: re-uploads are welcome
         const np = state.nowPlaying;
         if (np && np.songUuid === songUuid && !(exceptTrack && exceptTrack.id === np.id)) {
           return { title: np.title, status: 'playing' };
@@ -2340,8 +2365,9 @@
       // duplicate. A short link is also checked under the song ID it is already known to resolve to.
       // Returns { title, where } (where reads after "Already ") or null. A match in tonight's set also
       // carries tonight: true and replayable (its Played row is still there for "+ Queue again").
+      // Block Repeats OFF answers null everywhere (pastes, captures, inbox, short-link lookups).
       function findHygieneDuplicate(songUuid, except, opts) {
-        if (!songUuid) return null;
+        if (!blockRepeats || !songUuid) return null;
         if (UUID_RE_FULL.test(songUuid)) songUuid = songUuid.toLowerCase();
         opts = opts || {};
         const exceptId = except && except.id ? except.id : null;
@@ -5513,7 +5539,7 @@
       // v6 broadcast extensions: single authoritative host; stage is display-only.
       const B = window.AiuBroadcast;
       const stageChannel = B.channel();
-      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:20, offset:0};
+      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:5, offset:0, autoPace:true, autoAiCue:true, cueMemo:null, aiCache:null, aiTried:new Set(), aiBusy:new Set()};
       const $v6 = id => document.getElementById(id);
       function v6Clock() {
         if (!state.nowPlaying || !player.mode || player.embedEnded) return {seconds:0,running:false,idle:!player.mode,ended:!!player.embedEnded};
@@ -5540,9 +5566,205 @@
         }
         v6EnsureLyrics(row);
         v6EnsureLyrics(state.preCue && findTrack(state.preCue.id));
-        const s=B.snapshot(state,v6Clock(),{text:row?.lyrics||'',pace:Math.max(0,Math.min(100,v6.pace)),offset:Math.max(-600,Math.min(600,v6.offset))},{stageVideo,hostId:v6.hostId});
+        const text=row?.lyrics||'';
+        const s=B.snapshot(state,v6Clock(),{text,pace:Math.max(0,Math.min(100,v6.pace)),offset:Math.max(-600,Math.min(600,v6.offset)),auto:v6.autoPace,cues:v6LyricCues(row,text)},{stageVideo,hostId:v6.hostId});
         if(stageChannel) stageChannel.postMessage(s);
         lsSet(B.KEY,JSON.stringify(s));
+        v6MaybeAutoAiCue(row);
+        v6MaybeAutoAiCue(state.preCue && findTrack(state.preCue.id));
+      }
+
+      // ---------- Lyric sync (duration-fit cues + optional OpenRouter timing) ----------
+
+      // Section tags that are played, not sung: time passes while the lyrics hold still.
+      const LYRIC_PLATEAU_RE = /intro|instrumental|solo|drop|break|outro/i;
+      const LYRIC_AI_AUDIO_MAX = 12 * 1024 * 1024;
+      const LYRIC_CUE_CACHE_MAX = 150;
+
+      // Lyrics spread over the track: [[seconds, ratio01], ...], both rising. ratio01 is how far down
+      // the text the stage has scrolled (line index / last line). A sung line takes time in proportion
+      // to its length; an [Intro] / [Instrumental] / [Solo] / [Drop] / [Break] / [Outro] tag holds the
+      // scroll for about three average lines; other tags and blank lines take no time.
+      function buildLyricCues(text, dur) {
+        const lines = String(text || '').trim().split('\n');
+        const total = Number.isFinite(dur) && dur > 0 ? dur : 180;
+        const last = lines.length - 1;
+        if (last < 1) return [];
+        const sung = [];
+        const kinds = lines.map(function (raw) {
+          const s = raw.trim();
+          if (!s) return 0;
+          const tag = /^\[([^\]]*)\]$/.exec(s);
+          if (tag) return LYRIC_PLATEAU_RE.test(tag[1]) ? -1 : 0;
+          const w = Math.max(8, Math.min(120, s.length));
+          sung.push(w);
+          return w;
+        });
+        const avg = sung.length ? sung.reduce(function (a, b) { return a + b; }, 0) / sung.length : 30;
+        const plateau = Math.max(24, avg * 3);
+        const pts = [];
+        let t = 0;
+        kinds.forEach(function (kind, i) {
+          if (!kind) return;
+          pts.push([t, i / last]);
+          t += kind < 0 ? plateau : kind;
+          if (kind < 0) pts.push([t, i / last]);
+        });
+        if (t <= 0) return [];
+        pts.push([t, 1]);
+        if (pts[0][0] > 0 || pts[0][1] > 0) pts.unshift([0, 0]);
+        const out = [];
+        pts.forEach(function (p) {
+          const sec = Math.round(p[0] / t * total * 100) / 100, ratio = Math.round(p[1] * 10000) / 10000;
+          const prev = out[out.length - 1];
+          if (prev && prev[0] === sec && prev[1] === ratio) return;
+          out.push([prev ? Math.max(prev[0], sec) : sec, prev ? Math.max(prev[1], ratio) : ratio]);
+        });
+        return out.length >= 2 ? out : [];
+      }
+
+      function v6TrackDur(row) {
+        if (row && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0) return row.durationSeconds;
+        const a = row && state.nowPlaying && state.nowPlaying.id === row.id && player.mode === 'native' ? activeAudio() : null;
+        return a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 180;
+      }
+
+      function v6CueKey(row, text) {
+        let h = 5381;
+        for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+        return String(row.songUuid || row.id) + ':' + h.toString(36);
+      }
+
+      function v6AiCache() {
+        if (!v6.aiCache) {
+          try { v6.aiCache = JSON.parse(lsGet(SETTINGS.lyricCues) || '{}') || {}; } catch (err) { v6.aiCache = {}; }
+          if (typeof v6.aiCache !== 'object' || Array.isArray(v6.aiCache)) v6.aiCache = {};
+        }
+        return v6.aiCache;
+      }
+
+      // AI timing for this track and these words if there is any, else the duration fit.
+      function v6LyricCues(row, text) {
+        if (!row || !text.trim()) return [];
+        const hit = v6AiCache()[v6CueKey(row, text)];
+        if (hit && Array.isArray(hit.c) && hit.c.length >= 2) return hit.c;
+        const dur = v6TrackDur(row), memoKey = dur + '|' + text;
+        if (!v6.cueMemo || v6.cueMemo.key !== memoKey) v6.cueMemo = { key: memoKey, cues: buildLyricCues(text, dur) };
+        return v6.cueMemo.cues;
+      }
+
+      function v6OpenRouterKey() { return $v6('v6OpenRouterKey').value.trim(); }
+      function v6AiStatus(msg) { $v6('v6AiCueStatus').textContent = msg; }
+
+      function v6MaybeAutoAiCue(row) {
+        if (rehearsal || !v6.autoAiCue || !row) return;
+        const text = row.lyrics || '';
+        if (!text.trim() || !/^sk-or-/.test(v6OpenRouterKey())) return;
+        const key = v6CueKey(row, text);
+        if (v6AiCache()[key] || v6.aiTried.has(key) || v6.aiBusy.has(key)) return;
+        v6RunAiCue(row).catch(function () {});
+      }
+
+      // A local file small enough to send: { data: raw base64, format } or null.
+      async function v6AiAudio(row) {
+        if (trackTypeOf(row) !== 'file') return null;
+        const blobUrl = fileObjectUrls.get(row.id);
+        const format = (/\.(wav|mp3|ogg)$/i.exec(row.fileName || '') || [])[1];
+        if (!blobUrl || !format || !(row.fileSize > 0) || row.fileSize > LYRIC_AI_AUDIO_MAX) return null;
+        const blob = await (await fetch(blobUrl)).blob();
+        if (blob.size > LYRIC_AI_AUDIO_MAX) return null;
+        const dataUrl = await new Promise(function (resolve, reject) {
+          const fr = new FileReader();
+          fr.onload = function () { resolve(String(fr.result || '')); };
+          fr.onerror = function () { reject(Error('Could not read the audio file')); };
+          fr.readAsDataURL(blob);
+        });
+        const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
+        return data ? { data: data, format: format.toLowerCase() } : null;
+      }
+
+      // The model's [[seconds, lineIndex], ...] as stage cues [[seconds, ratio01], ...], both rising.
+      function v6ParseAiCues(content, lastLine, dur) {
+        const raw = typeof content === 'string' ? content
+          : Array.isArray(content) ? content.map(function (p) { return p && typeof p.text === 'string' ? p.text : ''; }).join('') : '';
+        const m = /\[\s*\[[\s\S]*\]\s*\]/.exec(raw);
+        if (!m) throw Error('The model sent no cue list');
+        let pairs;
+        try { pairs = JSON.parse(m[0]); } catch (err) { throw Error('The model sent an unreadable cue list'); }
+        const clean = (Array.isArray(pairs) ? pairs : []).filter(function (p) {
+          return Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])) && p[0] !== null && p[1] !== null;
+        }).map(function (p) {
+          return [Math.max(0, Math.min(dur, Number(p[0]))), Math.max(0, Math.min(lastLine, Math.round(Number(p[1]))))];
+        }).sort(function (a, b) { return a[0] - b[0]; });
+        const out = [];
+        clean.forEach(function (p) {
+          const prev = out[out.length - 1];
+          const sec = Math.round(p[0] * 100) / 100, ratio = Math.max(prev ? prev[1] : 0, Math.round(p[1] / lastLine * 10000) / 10000);
+          if (prev && prev[0] === sec) { prev[1] = ratio; return; }
+          out.push([sec, ratio]);
+        });
+        if (out.length && out[0][0] > 0) out.unshift([0, 0]);
+        if (out.length && out[out.length - 1][0] < dur) out.push([dur, 1]);
+        if (out.length < 2) throw Error('The model sent no usable cues');
+        return out.slice(0, 2000);
+      }
+
+      async function v6RunAiCue(row, manual) {
+        const apiKey = v6OpenRouterKey();
+        if (!row) { if (manual) v6AiStatus('Load or cue a track first'); return false; }
+        const text = (row.lyrics || '').trim();
+        if (!text) { if (manual) v6AiStatus('This track has no lyrics to sync'); return false; }
+        if (!/^sk-or-/.test(apiKey)) { if (manual) v6AiStatus('Enter an OpenRouter key (sk-or-...)'); return false; }
+        const lines = text.split('\n');
+        if (lines.length < 2) { if (manual) v6AiStatus('Lyrics need at least two lines'); return false; }
+        const key = v6CueKey(row, row.lyrics || '');
+        if (v6.aiBusy.has(key)) return false;
+        v6.aiBusy.add(key);
+        v6.aiTried.add(key);
+        const label = '"' + String(row.title || 'Untitled').slice(0, 60) + '"';
+        v6AiStatus('Syncing ' + label + ' ...');
+        const controller = new AbortController(), timer = setTimeout(function () { controller.abort(); }, 90000);
+        try {
+          const dur = v6TrackDur(row);
+          const audio = await v6AiAudio(row).catch(function () { return null; });
+          const model = $v6('v6OpenRouterModel').value.trim() || 'google/gemini-2.5-flash';
+          const prompt = 'Time these song lyrics. Each line is "index: text". durationSeconds: ' + Math.round(dur) + '.\n' +
+            (audio ? 'Listen to the attached audio and give the second each line starts.\n'
+              : 'No audio is available: estimate from line lengths, and leave time for [Intro], [Instrumental], [Solo], [Drop], [Break] and [Outro] sections.\n') +
+            'Answer with JSON only: [[seconds, lineIndex], ...] with seconds rising from 0 to durationSeconds and every sung line included once.\n\n' +
+            lines.map(function (l, i) { return i + ': ' + l; }).join('\n');
+          const content = [{ type: 'text', text: prompt }];
+          if (audio) content.push({ type: 'input_audio', input_audio: audio });
+          const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: model, temperature: 0, messages: [{ role: 'user', content: content }] }),
+            cache: 'no-store',
+            signal: controller.signal
+          });
+          const data = await r.json().catch(function () { return null; });
+          // OpenRouter reports some failures (rate limits, provider errors) inside a 200 answer.
+          if (data && data.error) throw Error(String(data.error.message || data.error.code || 'OpenRouter error').slice(0, 160));
+          if (!r.ok || !data) throw Error('HTTP ' + r.status);
+          const cues = v6ParseAiCues(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content, lines.length - 1, dur);
+          const cache = v6AiCache();
+          cache[key] = { c: cues, at: Date.now() };
+          const keys = Object.keys(cache);
+          if (keys.length > LYRIC_CUE_CACHE_MAX) {
+            keys.sort(function (a, b) { return (cache[a].at || 0) - (cache[b].at || 0); })
+              .slice(0, keys.length - LYRIC_CUE_CACHE_MAX).forEach(function (k) { delete cache[k]; });
+          }
+          lsSet(SETTINGS.lyricCues, JSON.stringify(cache));
+          v6AiStatus('Synced ' + label + ': ' + cues.length + ' cues' + (audio ? ' from audio' : ' from text'));
+          v6Broadcast();
+          return true;
+        } catch (err) {
+          v6AiStatus('Not synced: ' + (err && err.name === 'AbortError' ? 'timed out' : String(err && err.message || err).slice(0, 160)));
+          return false;
+        } finally {
+          clearTimeout(timer);
+          v6.aiBusy.delete(key);
+        }
       }
       // Rows that never went through a fresh lookup (playlist seeds, inbox items, cached titles) get
       // one lyrics request when they are cued or playing. The Worker answers repeats from memory.
@@ -5849,7 +6071,7 @@
               // Already a row on this deck (only its acknowledgement is outstanding): the deck speaks for it.
               if (state.tracks.some(t => t && t.id === item.id)) { keep.push(item); continue; }
               const key = hygieneOwnerKey(item);
-              const dup = songs.has(item.songUuid) || !!findHygieneDuplicate(item.songUuid, item, { inbox: false });
+              const dup = blockRepeats && (songs.has(item.songUuid) || !!findHygieneDuplicate(item.songUuid, item, { inbox: false }));
               const extra = !dup && onePerUser && !!key && (owners.has(key) || hasWaitingSlot(key, item.id, { inbox: false }));
               if (dup || extra) { tossedIds.push(item.id); continue; }
               keep.push(item);
@@ -6154,6 +6376,36 @@
           $v6(id).addEventListener('input', () => { v6[k] = Number($v6(id).value) || 0; v6Broadcast(); });
         }
         $v6('v6Lyrics').addEventListener('input', () => { v6.lyricsEdited = true; });
+        v6.autoPace = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.autoPace));
+        $v6('v6AutoPace').checked = v6.autoPace;
+        $v6('v6AutoPace').addEventListener('change', () => {
+          v6.autoPace = $v6('v6AutoPace').checked;
+          lsSet(SETTINGS.autoPace, v6.autoPace ? 'on' : 'off');
+          v6Broadcast();
+        });
+        $v6('v6OpenRouterKey').value = lsGet(SETTINGS.openRouterKey) || '';
+        $v6('v6OpenRouterKey').addEventListener('change', () => {
+          lsSet(SETTINGS.openRouterKey, v6OpenRouterKey() || null);
+          v6Broadcast();
+        });
+        $v6('v6OpenRouterModel').value = lsGet(SETTINGS.openRouterModel) || 'google/gemini-2.5-flash';
+        $v6('v6OpenRouterModel').addEventListener('change', () => {
+          const model = $v6('v6OpenRouterModel').value.trim().slice(0, 120) || 'google/gemini-2.5-flash';
+          $v6('v6OpenRouterModel').value = model;
+          lsSet(SETTINGS.openRouterModel, model);
+        });
+        v6.autoAiCue = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.autoAiCue));
+        $v6('v6AutoAiCue').checked = v6.autoAiCue;
+        $v6('v6AutoAiCue').addEventListener('change', () => {
+          v6.autoAiCue = $v6('v6AutoAiCue').checked;
+          lsSet(SETTINGS.autoAiCue, v6.autoAiCue ? 'on' : 'off');
+          if (v6.autoAiCue) v6Broadcast();
+        });
+        $v6('v6RunAiCue').onclick = () => {
+          const row = (state.nowPlaying && findTrack(state.nowPlaying.id)) || (state.preCue && findTrack(state.preCue.id));
+          if (row) v6.aiTried.delete(v6CueKey(row, row.lyrics || ''));
+          v6RunAiCue(row, true);
+        };
         $v6('btnStopBroadcast').onclick = v6Stop;
         v6LoadCaptures();
         v6InboxRender();
@@ -6382,6 +6634,14 @@
             ? '1-Track Limit ON — one waiting track each until theirs plays'
             : '1-Track Limit OFF — several waiting tracks each; duplicates still tossed', 'info');
         });
+        document.getElementById('btnBlockRepeats').addEventListener('click', function () {
+          blockRepeats = !blockRepeats;
+          lsSet(SETTINGS.blockRepeats, blockRepeats ? 'on' : 'off');
+          syncBlockRepeatsToggle();
+          setStatus(blockRepeats
+            ? 'Block Repeats ON — duplicate songs are tossed'
+            : 'Block Repeats OFF — a song can be queued again; the 1-Track Limit still applies', 'info');
+        });
         const targetSunoInput = document.getElementById('inputTargetSunoPlaylist');
         targetSunoInput.addEventListener('change', function () {
           applyTargetSunoPlaylistInput(this.value, false);
@@ -6585,6 +6845,8 @@
         autoSyncSuno: function () { return autoSyncSuno; },
         publicOnlySuno: function () { return publicOnlySuno; },
         onePerUser: function () { return onePerUser; },
+        blockRepeats: function () { return blockRepeats; },
+        buildLyricCues: buildLyricCues,
         hygieneTossed: function () { return hygieneTossed; },
         sessionPlayedUuids: function () { return Array.from(sessionPlayedUuids); },
         hygieneOwnerKey: hygieneOwnerKey,

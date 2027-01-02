@@ -52,9 +52,13 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     // For the v6.1.3 hygiene checks: every /inbox/ack body is recorded, and GET /inbox can be held open so the deck's inbox stays busy.
     const acks = [];
     let inboxGate = null, inboxHeld = 0, failQueue = false, failAck = false, loseAck = false, ackLost = 0, ackGate = null, ackHeld = 0, resolveGate = null, resolveHeld = 0;
+    // AI lyric sync: every OpenRouter request is recorded, and any other request that carries the key is a leak.
+    const OR_KEY = 'sk-or-v1-test-0123456789abcdef', aiCalls = [], keyLeaks = [];
+    let aiMode = 'ok';
     ctx.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
     await ctx.route('**/*', async (route) => {
       const req = route.request(), u = new URL(req.url());
+      if (u.hostname !== 'openrouter.ai' && (req.url() + (req.postData() || '') + JSON.stringify(req.headers())).includes(OR_KEY)) keyLeaks.push(req.url());
       if (u.hostname === '127.0.0.1') return route.continue();
       if (u.hostname.endsWith('workers.dev')) {
         if (u.pathname === '/inbox/ack' && req.method() === 'POST') {
@@ -85,6 +89,17 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
           return route.fulfill({ status: 503, json: { ok: false, error: 'kv_write_failed' }, headers: { 'access-control-allow-origin': '*' } });
         }
         return fulfillFromWorker(route, W, calls, BASE);
+      }
+      // OpenRouter (AI lyric sync) is answered here: nothing reaches openrouter.ai.
+      if (u.hostname === 'openrouter.ai') {
+        const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'POST, OPTIONS' };
+        if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+        let body = null;
+        try { body = JSON.parse(req.postData() || 'null'); } catch (e) { /* recorded as null */ }
+        aiCalls.push({ path: u.pathname, method: req.method(), auth: req.headers()['authorization'] || '', body });
+        // OpenRouter can report a failure inside a 200 answer.
+        if (aiMode === 'error') return route.fulfill({ status: 200, json: { error: { code: 429, message: 'Rate limited (test)' } }, headers: cors });
+        return route.fulfill({ status: 200, json: { choices: [{ message: { role: 'assistant', content: '```json\n[[0, 0], [5, 10], [10, 24]]\n```' } }] }, headers: cors });
       }
       if (u.hostname.includes('youtube.com') && u.pathname.startsWith('/oembed')) return route.fulfill({ status: 200, json: {}, headers: { 'access-control-allow-origin': '*' } });
       if (u.hostname.includes('youtube.com')) return route.fulfill({ contentType: 'text/html', body: '<script>window.commands=[];addEventListener("message",e=>{commands.push(e.data)})</script>' });
@@ -1253,6 +1268,155 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await sawStatus('statusText', /^Tossed duplicate short link: already in Party Playlist — /);
     assert.deepEqual(await rowsOf(V1), []);
     ok('paste box vs tonight\'s set: replay hint while the Played row exists; skipped in a longer paste; a lone link (full or short) replays it once the row is gone');
+
+    // ---- Block Repeats: default ON; OFF lets a song be requested and pasted again while the 1-Track Limit still
+    //      gives each requester one waiting slot; the choice is stored and is not a Reset key.
+    const P = H(60), Q = H(61);
+    const brState = () => host.evaluate(() => {
+      const b = document.getElementById('btnBlockRepeats');
+      return [b.getAttribute('aria-pressed'), b.dataset.state, b.textContent.trim(), localStorage.getItem('aiu_hygiene_block_repeats_v1'), window.__aiuDeck.blockRepeats(),
+        b.classList.contains('theme-toggle'), getComputedStyle(b).whiteSpace, b.previousElementSibling.id];
+    });
+    const queuedCountIs = (uuid, n) => host.waitForFunction(({ u, want }) => window.__aiuDeck.getState().tracks.filter((t) => t.songUuid === u && t.status === 'queued').length === want, { u: uuid, want: n });
+    const tossNow = async () => Number((await tossCount()).replace('Tossed: ', ''));
+    assert.deepEqual(await brState(), ['true', 'on', 'Block Repeats: ON', null, true, true, 'nowrap', 'btnOnePerUser'], 'Block Repeats defaults ON beside the 1-Track Limit and needs no stored value');
+    assert.equal((await toggleState())[4], true, '1-Track Limit is ON for this check');
+    await view('inbox');
+    await host.locator('#v6AutoApprove').check();
+    await host.locator('#inputSunoUrl').fill(songUrl(60));
+    await host.locator('#btnFetchAndSubmit').click();
+    await queuedCountIs(P, 1);
+    const tossedAtRepeats = await tossNow();
+    await capture([{ url: songUrl(60), submittedBy: 'Sol' }]); // ON: a repeat of a waiting song is tossed
+    await tossIs(tossedAtRepeats + 1);
+    assert.deepEqual(await rowsOf(P), ['queued']);
+    await view('queue');
+    await host.locator('#btnBlockRepeats').click();
+    assert.deepEqual((await brState()).slice(0, 5), ['false', 'off', 'Block Repeats: OFF', 'off', false]);
+    await capture([{ url: songUrl(60), submittedBy: 'Rae' }]); // OFF: the same request is taken in ...
+    await queuedCountIs(P, 2);
+    assert.equal(await tossNow(), tossedAtRepeats + 1, 'a repeat is not tossed while Block Repeats is OFF');
+    await capture([{ url: songUrl(61), submittedBy: 'rae' }]); // ... but Rae already has her one waiting track
+    await tossIs(tossedAtRepeats + 2);
+    assert.deepEqual(await rowsOf(Q), [], '1-Track Limit still blocks a second slot while Block Repeats is OFF');
+    await host.locator('#inputSunoUrl').fill(songUrl(60)); // the host's own paste is a repeat too
+    await host.locator('#btnFetchAndSubmit').click();
+    await queuedCountIs(P, 3);
+    assert.deepEqual(await host.evaluate(() => ['aiu_hygiene_block_repeats_v1', 'aiu_lyric_autopace_v1', 'aiu_openrouter_key_v1', 'aiu_lyric_cues_v1'].filter((k) => window.__aiuDeck.resetKeys.includes(k))), [],
+      'Block Repeats, Auto-fit and the OpenRouter key are not Reset keys');
+    await view('queue');
+    await host.locator('#btnBlockRepeats').click();
+    assert.deepEqual((await brState()).slice(0, 5), ['true', 'on', 'Block Repeats: ON', 'on', true]);
+    await host.locator('#inputSunoUrl').fill(songUrl(60)); // back ON: refused again
+    await host.locator('#btnFetchAndSubmit').click();
+    await host.waitForFunction(() => /^Already /.test(document.getElementById('statusText').textContent));
+    assert.deepEqual(await rowsOf(P), ['queued', 'queued', 'queued']);
+    await view('inbox');
+    await host.locator('#v6AutoApprove').uncheck();
+    ok('#btnBlockRepeats: default ON tosses a repeat; OFF allows repeats (capture and paste) while 1-Track Limit blocks a 2nd slot; stored, not a Reset key');
+
+    // ---- lyric Auto-fit: cues spread over the track, [Intro] / [Solo] / [Outro] hold the scroll, the stage follows them
+    const sungLines = Array.from({ length: 12 }, (_, i) => 'Sung line number ' + (i + 1) + ' of the song\n\n\n');
+    const LYR = ['[Intro]', '', ...sungLines.slice(0, 6), '[Solo]', '', ...sungLines.slice(6), '[Outro]'].join('\n');
+    const fit = await host.evaluate((text) => ({ at180: window.__aiuDeck.buildLyricCues(text, 180), noDur: window.__aiuDeck.buildLyricCues(text), one: window.__aiuDeck.buildLyricCues('only line', 180) }), LYR);
+    const lastLine = LYR.split('\n').length - 1, soloRatio = Math.round(LYR.split('\n').indexOf('[Solo]') / lastLine * 10000) / 10000;
+    const plateaus = (cues) => cues.slice(1).map((c, i) => [cues[i], c]).filter(([a, b]) => a[1] === b[1] && b[0] > a[0]).map(([a, b]) => ({ from: a[0], to: b[0], ratio: a[1] }));
+    assert.deepEqual([fit.at180[0], fit.at180[fit.at180.length - 1], fit.noDur[fit.noDur.length - 1], fit.one], [[0, 0], [180, 1], [180, 1], []], 'cues run from [0, 0] to [duration, 1]; no duration means 180 s');
+    assert.ok(fit.at180.every((c, i) => i === 0 || (c[0] >= fit.at180[i - 1][0] && c[1] >= fit.at180[i - 1][1])), 'cues only move forward: ' + JSON.stringify(fit.at180));
+    const held = plateaus(fit.at180);
+    assert.deepEqual(held.map((p) => p.ratio), [0, soloRatio, 1], '[Intro], [Solo] and [Outro] each hold the scroll: ' + JSON.stringify(held));
+    assert.ok(held.every((p) => p.to - p.from >= 15) && held[0].from === 0 && held[2].to === 180, 'each plateau lasts (three average lines) over 180 s: ' + JSON.stringify(held));
+    assert.deepEqual([await host.locator('#v6Pace').inputValue(), await host.locator('#v6AutoPace').isChecked(), await host.evaluate(() => localStorage.getItem('aiu_lyric_autopace_v1'))], ['5', true, null], 'manual pace defaults to 5 px/s; Auto-fit defaults ON');
+    if (!(await state()).nowPlaying) await host.locator('#btnAdvanceNext').click();
+    await host.waitForFunction(() => !!window.__aiuDeck.getState().nowPlaying);
+    await view('editor');
+    await host.locator('#v6Lyrics').fill(LYR);
+    await host.locator('#v6Apply').click();
+    await stage.waitForFunction((text) => document.querySelector('#stageLyrics').textContent === text && !!snapshot && snapshot.lyrics.auto === true && Array.isArray(snapshot.lyrics.cues) && snapshot.lyrics.cues.length >= 2, LYR);
+    const probe = () => stage.evaluate(() => {
+      const el = document.querySelector('#stageLyrics'), c = snapshot.clock || {};
+      const elapsed = Math.max(0, (c.seconds || 0) + (c.running ? (Date.now() - snapshot.issuedAt) / 1000 : 0));
+      const offset = Number(snapshot.lyrics.offset) || 0, max = el.scrollHeight - el.clientHeight;
+      return { elapsed, at: elapsed + offset, max, top: el.scrollTop, font: parseFloat(getComputedStyle(el).fontSize), cues: snapshot.lyrics.cues, auto: snapshot.lyrics.auto, pace: snapshot.lyrics.pace };
+    });
+    // Move the lyric clock to `sec` with the host's Timing offset, then let the stage tick.
+    const seekLyrics = async (sec) => {
+      const off = Math.round(sec - (await probe()).elapsed);
+      await host.locator('#v6Offset').fill(String(off));
+      await stage.waitForFunction((want) => Number(snapshot.lyrics.offset) === want, off);
+      await sleep(500);
+      return probe();
+    };
+    const live = (await probe()).cues, liveHeld = plateaus(live);
+    assert.ok(liveHeld.length === 3 && liveHeld.every((p) => p.to - p.from >= 3), 'the stage got the plateaus: ' + JSON.stringify(liveHeld));
+    const inIntro = await seekLyrics(liveHeld[0].to / 2);
+    assert.ok(inIntro.max > 0 && inIntro.top === 0, 'the stage holds at the top through [Intro]: ' + JSON.stringify({ at: inIntro.at, max: inIntro.max, top: inIntro.top }));
+    const inSolo = await seekLyrics(liveHeld[1].from + 0.5);
+    await sleep(1200);
+    const laterInSolo = await probe();
+    assert.ok(laterInSolo.at < liveHeld[1].to, 'still inside [Solo]: ' + JSON.stringify({ at: laterInSolo.at, solo: liveHeld[1] }));
+    assert.ok(inSolo.top > 0 && Math.abs(inSolo.top - liveHeld[1].ratio * inSolo.max) <= 2 && Math.abs(laterInSolo.top - inSolo.top) < 1,
+      'the stage holds its place through [Solo]: ' + JSON.stringify({ first: inSolo.top, later: laterInSolo.top, want: liveHeld[1].ratio * inSolo.max }));
+    const sungFrom = live.findIndex((c, i) => i > 0 && c[1] > live[i - 1][1] && c[0] - live[i - 1][0] > 2);
+    const inVerse = await seekLyrics((live[sungFrom - 1][0] + live[sungFrom][0]) / 2);
+    const wantVerse = await stage.evaluate(({ cues, at, max }) => cueRatio(cues, at) * max, { cues: live, at: inVerse.at, max: inVerse.max });
+    assert.ok(inVerse.top > 0 && Math.abs(inVerse.top - wantVerse) <= 6, 'between cues the stage scrolls in step: ' + JSON.stringify({ top: inVerse.top, want: wantVerse }));
+    // Auto-fit OFF: the manual pace (px/s) takes over, its text-size scale capped at 1.15.
+    await host.locator('#v6AutoPace').uncheck();
+    await stage.waitForFunction(() => snapshot.lyrics.auto === false);
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_lyric_autopace_v1')), 'off');
+    const manual = await seekLyrics(20);
+    const wantManual = Math.min(manual.max, manual.at * manual.pace * Math.min(1.15, manual.font / 16.14));
+    assert.ok(manual.pace === 5 && Math.abs(manual.top - wantManual) <= 6, 'manual pace: ' + JSON.stringify({ top: manual.top, want: wantManual, font: manual.font }));
+    await host.locator('#v6AutoPace').check();
+    await stage.waitForFunction(() => snapshot.lyrics.auto === true);
+    const publicBody = await host.evaluate(() => JSON.stringify(window.AiuBroadcast.workerPayload(window.__aiuDeck.getState())));
+    assert.ok(!/"cues"|"auto"|"pace"|Sung line/.test(publicBody + (W.kv.value('queue:v1') || '')), 'no cues, pace or lyrics in the Worker payload');
+    ok('Auto-fit: cues hold the [Intro] / [Solo] / [Outro] plateaus over 180 s, the stage follows them, manual pace 5 with the 1.15 cap, nothing in workerPayload');
+
+    // ---- OpenRouter lyric sync (mocked): an error inside a 200 is reported; a good answer becomes stage cues and is
+    //      cached; the key goes to openrouter.ai only.
+    assert.deepEqual(await host.evaluate(() => [document.getElementById('v6OpenRouterKey').type, document.getElementById('v6OpenRouterModel').value, document.getElementById('v6AutoAiCue').checked,
+      !!document.getElementById('v6OpenRouterKey').closest('details#v6AiLyricsBox'), localStorage.getItem('aiu_lyric_cues_v1')]), ['password', 'google/gemini-2.5-flash', true, true, null]);
+    await host.evaluate(() => { document.getElementById('v6AiLyricsBox').open = true; });
+    await host.locator('#v6RunAiCue').click();
+    await host.waitForFunction(() => /OpenRouter key/.test(document.getElementById('v6AiCueStatus').textContent));
+    assert.equal(aiCalls.length, 0, 'no key, no request');
+    aiMode = 'error';
+    await host.locator('#v6OpenRouterKey').fill(OR_KEY);
+    await host.locator('#v6OpenRouterKey').press('Tab'); // stored; Auto-sync asks for the track that is playing
+    await host.waitForFunction(() => /^Not synced: Rate limited \(test\)/.test(document.getElementById('v6AiCueStatus').textContent));
+    assert.equal(await host.evaluate(() => localStorage.getItem('aiu_lyric_cues_v1')), null, 'an error inside a 200 answer caches nothing');
+    assert.deepEqual((await probe()).cues, live, 'the stage keeps the duration fit');
+    const errorCalls = aiCalls.length;
+    await sleep(1500);
+    assert.equal(aiCalls.filter((c) => JSON.stringify(c.body).includes('Sung line')).length, 1, 'a failed auto sync is not retried by itself: ' + errorCalls);
+    aiMode = 'ok';
+    await host.locator('#v6RunAiCue').click();
+    await host.waitForFunction(() => /^Synced .*: 4 cues from text$/.test(document.getElementById('v6AiCueStatus').textContent));
+    const r4 = (n) => Math.round(n / lastLine * 10000) / 10000;
+    await stage.waitForFunction((n) => snapshot.lyrics.cues.length === n, 4);
+    const aiCues = (await probe()).cues;
+    assert.deepEqual([aiCues.slice(0, 3), aiCues[3][1], aiCues[3][0] > 10], [[[0, 0], [5, r4(10)], [10, r4(24)]], 1, true], 'the model\'s [[sec, lineIdx]] reached the stage as [sec, ratio01]');
+    const cached = JSON.parse(await host.evaluate(() => localStorage.getItem('aiu_lyric_cues_v1')));
+    const npUuid = (await state()).nowPlaying.songUuid;
+    assert.ok(Object.keys(cached).some((k) => k.startsWith(npUuid + ':') && JSON.stringify(cached[k].c) === JSON.stringify(aiCues)) && Object.keys(cached).length <= 150, 'cached per track and text: ' + Object.keys(cached));
+    const sent = aiCalls.filter((c) => JSON.stringify(c.body).includes('Sung line')).pop();
+    assert.deepEqual([sent.path, sent.method, sent.auth, sent.body.model, sent.body.temperature, sent.body.messages.length, sent.body.messages[0].content.length, sent.body.messages[0].content[0].type],
+      ['/api/v1/chat/completions', 'POST', 'Bearer ' + OR_KEY, 'google/gemini-2.5-flash', 0, 1, 1, 'text'], 'a Suno track sends numbered lines only, no audio');
+    assert.match(sent.body.messages[0].content[0].text, /durationSeconds: \d+\.[\s\S]*\[\[seconds, lineIndex\], \.\.\.\][\s\S]*\n0: \[Intro\]\n1: \n2: Sung line number 1 /);
+    assert.ok(aiCalls.every((c) => c.auth === 'Bearer ' + OR_KEY && !JSON.stringify(c.body).includes(OR_KEY)), 'the key travels in the Authorization header only');
+    // A cached track is not asked for again, and the key is nowhere but its own setting.
+    const callsWhenCached = aiCalls.length;
+    await host.locator('#v6Offset').fill('0');
+    await sleep(1200);
+    assert.equal(aiCalls.filter((c) => JSON.stringify(c.body).includes('Sung line')).length, aiCalls.slice(0, callsWhenCached).filter((c) => JSON.stringify(c.body).includes('Sung line')).length, 'cached cues: no new request');
+    const keyHomes = await host.evaluate((k) => Object.keys(localStorage).filter((name) => String(localStorage.getItem(name)).includes(k)), OR_KEY);
+    assert.deepEqual(keyHomes, ['aiu_openrouter_key_v1'], 'the key is stored under its own setting only (not in the snapshot, the deck state or the cue cache)');
+    assert.ok(!JSON.stringify(await stage.evaluate(() => snapshot)).includes(OR_KEY) && ![...W.kv.m.values()].join('\n').includes(OR_KEY) && !JSON.stringify(acks).includes(OR_KEY), 'no key in the stage snapshot or the Worker store');
+    assert.deepEqual(keyLeaks, [], 'no request outside openrouter.ai carried the key');
+    await view('queue');
+    ok('OpenRouter lyric sync (mocked): error-in-200 reported, cues reach the stage and the cache, 0 key leaks');
 
     // ---- no errors and no overflow at a phone and a desktop size. The new header controls stay inside the panel in both
     //      toggle states (the OFF label is the longer one) and with a three-digit toss count.

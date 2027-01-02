@@ -249,7 +249,7 @@ body.studio .deck-header .work-nav button{box-shadow:none}
 body.studio #deckMain .transport #btnCopyChatLink{font-size:13px;white-space:nowrap;padding:7px}
 body.studio .studio-status #btnReset{font:13px Inter;color:#d0d1d8;border-left:1px solid var(--rim);background:none}
 body.studio .studio-status .release{min-height:0}
-.studio #deckMain :is(#btnAutoToggle,#btnStageVideoToggle,#btnOnePerUser){white-space:nowrap}
+.studio #deckMain :is(#btnAutoToggle,#btnStageVideoToggle,#btnOnePerUser,#btnBlockRepeats){white-space:nowrap}
 .studio #deckMain #preCueSlot:has(#openLink:not([hidden])) #preCueRuntime{display:none}
 .studio #deckMain #preCueSlot:has(#openLink:not([hidden])) #preCueArtist{letter-spacing:-.1px}
 .studio #deckMain .row-info .track-runtime{font-size:13px}
