@@ -47,8 +47,8 @@ async function boot(browser, tracks, hooks) {
     }));
     localStorage.setItem('aiu_visualizer', 'off');
     localStorage.removeItem('aiu_auto_advance');
-    if (payload.cache) localStorage.setItem('aiu_resolve_cache_v2', JSON.stringify(payload.cache));
-    else localStorage.removeItem('aiu_resolve_cache_v2');
+    if (payload.cache) localStorage.setItem('aiu_resolve_cache_v3', JSON.stringify(payload.cache));
+    else localStorage.removeItem('aiu_resolve_cache_v3');
     localStorage.setItem('aiu_worker_url', payload.worker);
     localStorage.removeItem('aiu_host_key');
     localStorage.removeItem('aiu_sync_meta');

@@ -38,11 +38,11 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
   const frozenStatus = execFileSync('git', ['status', '--porcelain', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
   assert.equal(frozenDiff, '', 'tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
   assert.equal(frozenStatus, '', 'tools/suno-playlist-bridge/ must have 0 untracked/dirty files');
-  assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.8\.0';/);
-  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v19';/);
+  assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.8\.1';/);
+  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v20';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/suno-playlist-bridge/, Worker 3.8.0, sw.js v19, 0 backdrop-filter blur');
+  ok('0 diffs in tools/suno-playlist-bridge/, Worker 3.8.1, sw.js v20, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.

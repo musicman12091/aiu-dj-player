@@ -23,6 +23,7 @@
 // POST /inbox/ingest { items: [{ url, submittedBy, blurb, capturedAt }] } (header X-AIU-Host-Key)
 //        → host-side intake (e.g. the Discord link catcher): Suno + YouTube + SoundCloud links straight into the inbox, no cooldown
 //        3.8.0: /submit, /unsubmit and /inbox/ingest take SoundCloud track and short links; a set is refused (400 "playlist").
+//        3.8.1: durationSeconds comes only from the song's own clip object (findDuration), never a neighbour, parent or seed clip.
 // POST /account/reset { name } (header X-AIU-Host-Key)  → forget a guest's PIN so they can pick a new one
 // POST /reset { confirm: "reset-all" } (header X-AIU-Host-Key) → DRAFT 3.5.0: empty the saved queue (Pending,
 //        Playlist, Pre-cue, Now Playing, Played, Failed) AND the guest inbox + take-back list. Guest names/PINs stay.
@@ -38,7 +39,7 @@
 // TEST_SUNO_ORIGIN / TEST_SUNO_API_ORIGIN / TEST_YT_ORIGIN / TEST_SC_ORIGIN / TEST_SC_SHORT_ORIGIN / TEST_CDN_ORIGINS exist
 // only for local tests; never set them in production.
 
-const VERSION = '3.8.0';
+const VERSION = '3.8.1';
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const UUID_FULL = new RegExp('^' + UUID_SRC + '$');
 const SONG_PATH = new RegExp('/(?:song|embed)/(' + UUID_SRC + ')', 'i');
@@ -352,20 +353,111 @@ function cleanTitle(s) {
 function findDuration(html, uuid, head) {
   const metaDur = parseFloat(metaContent(head, 'music:duration') || metaContent(head, 'video:duration') || '');
   if (metaDur > 0 && metaDur < 7200) return Math.round(metaDur * 100) / 100;
-  const re = /\\?"duration\\?"\s*:\s*([0-9]+(?:\.[0-9]+)?)/;
+  const id = String(uuid || '').toLowerCase();
+  if (!id || typeof html !== 'string') return null;
+  const valid = (v) => v > 1 && v < 7200;
+  const round = (v) => Math.round(v * 100) / 100;
+  // 3.8.1: only a duration inside this song's own clip object counts. A page also carries other
+  // clips (neighbours in a list, the parent or seed of an extension, a cover's source), each with its
+  // own "id":"<uuid>" and duration; taking the first duration near the uuid could return one of theirs
+  // and end the song early. Every clip object is fenced by its "id":"<uuid>" key.
+  const joined = html.replace(/"\]\)<\/script>\s*<script[^>]*>\s*self\.__next_f\.push\(\[1,\s*"/g, '');
+  const once = unescapeOnce(joined);
+  let best = 0;
+  for (const text of [joined, once, unescapeOnce(once)]) {
+    const own = new RegExp('"id"\\s*:\\s*"' + id + '"', 'gi');
+    let m;
+    for (let n = 0; n < 60 && (m = own.exec(text)); n++) {
+      for (const v of clipDurations(text, m.index, id)) if (valid(v) && v > best) best = v;
+    }
+    if (best) return round(best);
+  }
+  // Fallback for a page whose clip is not a well-formed object: the old +-2500 window around each
+  // mention of the uuid, with escaped quotes loosened, cut at the neighbouring "id":"<uuid>" keys.
+  const loose = joined.replace(/\\+"/g, '"');
+  const lower = loose.toLowerCase();
+  const CLIP_ID = /"id"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"/g;
+  const DUR = /"duration"\s*:\s*([0-9]+(?:\.[0-9]+)?)/g;
   let from = 0;
   for (let n = 0; n < 25; n++) {
-    const i = html.indexOf(uuid, from);
+    const i = lower.indexOf(id, from);
     if (i === -1) break;
-    const win = html.slice(Math.max(0, i - 2500), i + 2500);
-    const m = win.match(re);
-    if (m) {
-      const v = parseFloat(m[1]);
-      if (v > 1 && v < 7200) return Math.round(v * 100) / 100;
+    from = i + id.length;
+    const start = Math.max(0, i - 2500);
+    const win = loose.slice(start, i + 2500);
+    const at = i - start;
+    // the piece of the window this mention sits in: from the last "id" key at or before it to the next one
+    let lo = 0;
+    let hi = win.length;
+    let owner = null;
+    let fenced = false; // another "id" key sits before `lo` in the window
+    let m;
+    CLIP_ID.lastIndex = 0;
+    while ((m = CLIP_ID.exec(win))) {
+      if (m.index <= at) {
+        fenced = owner !== null;
+        lo = m.index;
+        owner = m[1].toLowerCase();
+      } else {
+        hi = m.index;
+        break;
+      }
     }
-    from = i + uuid.length;
+    if (owner && owner !== id) continue; // the uuid is only mentioned inside another clip (parent, seed, history)
+    // fields written before the id belong to this clip too when no other clip precedes it in the window
+    const piece = win.slice(fenced ? lo : 0, hi);
+    DUR.lastIndex = 0;
+    while ((m = DUR.exec(piece))) {
+      const v = parseFloat(m[1]);
+      if (valid(v) && v > best) best = v;
+    }
   }
-  return null;
+  return best ? round(best) : null;
+}
+
+// Every "duration" number inside the object whose "id" key starts at text[at], nested objects
+// included (metadata.duration), up to that object's closing brace. A nested object that names a
+// different clip ("history":[{"id":"<parent>", ...}]) is skipped. Strings are stepped over whole,
+// so braces and quotes inside lyrics do not move the fence.
+function clipDurations(text, at, id) {
+  const out = [];
+  const end = Math.min(text.length, at + 60000);
+  let depth = 0;
+  let foreign = -1;
+  let p = at;
+  while (p < end) {
+    const c = text.charCodeAt(p);
+    if (c === 34) {
+      let q = p + 1;
+      while (q < end) {
+        const d = text.charCodeAt(q);
+        if (d === 92) q += 2;
+        else if (d === 34) break;
+        else q++;
+      }
+      if (q >= end) break;
+      const len = q - p - 1;
+      if (len === 2 || len === 8) {
+        const key = text.slice(p + 1, q);
+        const rest = /^\s*:\s*(?:([0-9]+(?:\.[0-9]+)?)|"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")/.exec(text.slice(q + 1, q + 60));
+        if (rest && key === 'duration' && rest[1] && foreign === -1) out.push(parseFloat(rest[1]));
+        else if (rest && key === 'id' && rest[2] && p !== at && rest[2].toLowerCase() !== id) {
+          if (depth <= 0) break; // the next clip at this level: the fence
+          if (foreign === -1) foreign = depth;
+        }
+      }
+      p = q + 1;
+      continue;
+    }
+    if (c === 123) depth++;
+    else if (c === 125) {
+      depth--;
+      if (depth < 0) break;
+      if (foreign !== -1 && depth < foreign) foreign = -1;
+    }
+    p++;
+  }
+  return out;
 }
 
 function pageHeaders() {

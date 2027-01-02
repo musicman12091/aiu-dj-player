@@ -176,8 +176,8 @@ async function workerFixture(run) {
 test('Worker 3.8.0: health reports the version', async () => {
   await workerFixture(async (state, resolve, calls, worker) => {
     const res = await worker.fetch(new Request('https://worker-fixture.invalid/'), {}, {});
-    assert.equal((await res.json()).version, '3.8.0');
-    assert.match(workerSource, /const VERSION = '3\.8\.0';/);
+    assert.equal((await res.json()).version, '3.8.1');
+    assert.match(workerSource, /const VERSION = '3\.8\.1';/);
   });
 });
 

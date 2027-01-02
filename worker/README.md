@@ -1,6 +1,6 @@
 # aiu-dj-worker
 
-The Cloudflare Worker behind the DJ Deck (worker 3.8.0). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
+The Cloudflare Worker behind the DJ Deck (worker 3.8.1). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
 
 | Endpoint | What it does |
 |---|---|

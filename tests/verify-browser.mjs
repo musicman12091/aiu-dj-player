@@ -453,7 +453,7 @@ const LEGACY = {
   aiu_guest_requests: JSON.stringify([{ id: 'req1', title: 'My request', at: Date.now() }]),
   aiu_submit_draft_v1: JSON.stringify({ url: 'https://youtu.be/dQw4w9WgXcQ', title: 'draft', artist: '', note: '' })
 };
-const KEEP = { unrelated_app_key: 'keep-me', aiu_resolve_cache_v2: '{}', aiu_worker_url: 'https://aiu-dj-worker.musicman12091.workers.dev' };
+const KEEP = { unrelated_app_key: 'keep-me', aiu_resolve_cache_v3: '{}', aiu_worker_url: 'https://aiu-dj-worker.musicman12091.workers.dev' };
 const LIST_KEYS = ['aiu_a57_dj_deck_v2'].concat(Object.keys(LEGACY));
 
 async function seed() {
@@ -532,6 +532,51 @@ async function deckScenario(vp) {
   check(G, 'd4 Next advances and requests playback (user gesture)',
     st.np === 'trk_seed_1' && /\/embed\/11111111-/.test(st.src) && /autoplay=1/.test(st.src) && st.played.includes('trk_seed_0') && st.cue === 'trk_seed_2',
     { np: st.np, src: st.src, cue: st.cue });
+
+  // (d4a-d) early-cutoff hotfix: deferred Pre-cue frame, load re-anchor, End buffer, Pause = Hold
+  const defer = await evaluate(`({ pre: document.getElementById('sunoPreCueFrame').getAttribute('src'), left: window.__aiuDeck.preCueDeferredUntil() - Date.now() })`);
+  await until('window.__aiuDeck.player.embedLoadedAt > 0', 4000);
+  const anchor = await evaluate(`(() => {
+    const p = window.__aiuDeck.player, np = window.__aiuDeck.getState().nowPlaying, grace = window.__aiuDeck.embedGrace();
+    const want = (from) => from + (np.durationSeconds + grace) * 1000 + (p.embedPauseMs || 0);
+    const real = { loadedAt: p.embedLoadedAt, startedAt: np.startedAt, off: p.embedDeadline - want(Math.max(np.startedAt, p.embedLoadedAt)) };
+    const at = Date.now() + 7000;
+    const ok = window.__aiuDeck.testing.embedLoaded(at);
+    const late = { ok, off: p.embedDeadline - want(at) };
+    const again = window.__aiuDeck.testing.embedLoaded(at); // the same load moment twice adds nothing
+    return { grace, dur: np.durationSeconds, real, late, againOff: p.embedDeadline - want(at), again };
+  })()`);
+  check(G, 'd4a Suno deadline counts from the frame load (load time is not subtracted); a later load moves it, a repeat does not',
+    anchor.grace === 15 && anchor.real.loadedAt >= anchor.real.startedAt && Math.abs(anchor.real.off) <= 5 && anchor.late.ok === true && Math.abs(anchor.late.off) <= 5 && Math.abs(anchor.againOff) <= 5,
+    anchor);
+  const buffer = await evaluate(`(() => {
+    const p = window.__aiuDeck.player, el = document.getElementById('v6EmbedGrace');
+    const set = (v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+    const d0 = p.embedDeadline, shown = el.value;
+    set('20'); const up = { by: p.embedDeadline - d0, grace: window.__aiuDeck.embedGrace(), key: localStorage.getItem('aiu_embed_grace_s_v1') };
+    set('999'); const capped = { grace: window.__aiuDeck.embedGrace(), shown: el.value };
+    set('15'); return { shown, up, capped, back: p.embedDeadline - d0, key: localStorage.getItem('aiu_embed_grace_s_v1'), inReset: window.__aiuDeck.resetKeys.includes('aiu_embed_grace_s_v1') };
+  })()`);
+  check(G, 'd4b End buffer (s) input: default 15, moves the running countdown, clamps to 0..60, saved under a key Reset keeps',
+    buffer.shown === '15' && buffer.up.by === 5000 && buffer.up.grace === 20 && buffer.up.key === '20' && buffer.capped.grace === 60 && buffer.capped.shown === '60' && buffer.back === 0 && buffer.key === '15' && buffer.inReset === false,
+    buffer);
+  const holdSample = `(() => { const p = window.__aiuDeck.player, b = document.getElementById('btnPauseResume'); return { hold: !!p.embedHold, left: p.embedDeadline - Date.now(), paused: b.dataset.paused, label: b.textContent.trim(), holdBtn: document.getElementById('btnHold').textContent.trim(), running: null }; })()`;
+  const h0 = await evaluate(holdSample);
+  await click('#btnPauseResume');
+  const h1 = await evaluate(holdSample);
+  await sleep(1600);
+  const h2 = await evaluate(holdSample);
+  await click('#btnPauseResume');
+  const h3 = await evaluate(holdSample);
+  check(G, 'd4c Pause on a Suno song holds the end-of-song timer (button shows Resume, countdown frozen); Resume lets it run from where it was',
+    !h0.hold && h0.paused !== '1' && h1.hold && h1.paused === '1' && h1.label === '▶ Resume' && h1.holdBtn === 'Resume' &&
+    h2.hold && h2.left > h1.left - 700 && !h3.hold && h3.paused === '0' && h3.label === 'Ⅱ Pause' && h3.holdBtn === 'Hold' && Math.abs(h3.left - h1.left) <= 250,
+    { h0, h1, h2, h3 });
+  await until(`document.getElementById('sunoPreCueFrame').getAttribute('src') !== 'about:blank'`, 5000);
+  const deferDone = await evaluate(`({ pre: document.getElementById('sunoPreCueFrame').getAttribute('src'), cue: window.__aiuDeck.getState().preCue.songUuid, left: window.__aiuDeck.preCueDeferredUntil() })`);
+  check(G, 'd4d Pre-cue embed is blank for 4 s after the main Suno frame is mounted, then loads the next song',
+    defer.pre === 'about:blank' && defer.left > 0 && defer.left <= 4000 && deferDone.pre === 'https://suno.com/embed/' + deferDone.cue && deferDone.left === 0,
+    { defer, deferDone });
   const pauseExpired = await evaluate('window.__aiuDeck.testing.expireClock()');
   await sleep(1500);
   st = await evaluate(stateExpr);
@@ -1069,12 +1114,12 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV18: swText.includes("const CACHE = 'aiu-deck-shell-v19';"),
+      swHasV18: swText.includes("const CACHE = 'aiu-deck-shell-v20';"),
       swHasTex: swText.includes('./assets/eclipse.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 Eclipse backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v19, 0 leading /assets/',
+  check(G, 'v1 Eclipse backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v20, 0 leading /assets/',
     visualAudit.bgHasEclipse && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
     visualAudit.swHasV18 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
@@ -1106,7 +1151,7 @@ async function v51KintsugiScenario(vp) {
     } catch (e) { title = 'ERR ' + e.message; }
     frame.remove();
     const names = await caches.keys();
-    const cache = await caches.open('aiu-deck-shell-v19');
+    const cache = await caches.open('aiu-deck-shell-v20');
     const liveText = await (await fetch('./index.html', { cache: 'no-store' })).text();
     let cachedText = '';
     for (let i = 0; i < 20; i++) {
@@ -1134,9 +1179,9 @@ async function v51KintsugiScenario(vp) {
   await navigate(BASE + 'index.html');
   await sleep(600);
   await installProbes();
-  check(G, 'v1b sw v19 active + controlling, deck and iframe navigations answered by the worker network-first, only the v19 shell cached and it matches the live deck',
+  check(G, 'v1b sw v20 active + controlling, deck and iframe navigations answered by the worker network-first, only the v20 shell cached and it matches the live deck',
     swNav.active && swNav.controlled && swNav.deckViaWorker && swNav.deckBooted && swNav.frameLoaded && swNav.frameTitle === 'seed' && swNav.viaWorker &&
-    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v19' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
+    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v20' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
 
   // (1c) v6.1.2: Unpublished Vault Shield toggle defaults ON, persists OFF/ON in aiu_suno_public_only_v1, deck is tagged v15.
   await click('[data-view="party"]');
@@ -1762,7 +1807,9 @@ async function v601HotfixScenario() {
     let sawTrack3At = 0;
     let capturedYtDuration = null;
 
-    while (Date.now() - bgStart < 13500) {
+    // Track 1 is a 2 s YouTube stub that never reports ENDED: wall clock at 2 s + 5 s grace.
+    // Track 2 is a 1 s Suno song: 1 s + the 15 s end buffer, counted from its frame load.
+    while (Date.now() - bgStart < 30000) {
       await sleep(250);
       const stSample = await evalStage('({ status: document.getElementById("stageStatus").textContent.trim(), title: document.getElementById("stageTitle").textContent.trim() })');
       statusSamples.push(stSample.status);
@@ -1798,7 +1845,7 @@ async function v601HotfixScenario() {
       { hostHiddenAtStart, capturedYtDuration, finalHost });
 
     check(G, 'b2 Hidden Host Auto-Next advances Track 1 (YT wall-clock) -> Track 2 (Suno) -> Track 3 on time with 0 Hold stall and 0 HOST CONNECTION LOST across >10s hidden window',
-      sawTrack2At > 1500 && sawTrack2At < 5500 && sawTrack3At > 7500 && sawTrack3At < 13500 &&
+      sawTrack2At > 6000 && sawTrack2At < 10500 && sawTrack3At - sawTrack2At > 15000 && sawTrack3At - sawTrack2At < 19500 && sawTrack3At < 30000 &&
       !holdEverTrue && lostCount === 0 && /99999999/.test(finalStageTitle),
       { sawTrack2AtMs: sawTrack2At, sawTrack3AtMs: sawTrack3At, holdEverTrue, lostCount, samplesChecked: statusSamples.length, finalStageTitle, rafWhileHidden: finalHost.raf, workerTicks: finalHost.workerTicks });
 

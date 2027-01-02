@@ -4,7 +4,7 @@
    never answered from or written to the cache. */
 // Broadcast suite v6.1.3 (host-deck playlist hygiene: 1-Track Limit, tonight's duplicate check; network-first navigations) on Studio v5.0. This origin also hosts other apps.
 // v19: SoundCloud on the deck, stage, guest page and Discord catcher intake.
-const CACHE = 'aiu-deck-shell-v19';
+const CACHE = 'aiu-deck-shell-v20';
 // Worker routes, in case the Worker is ever served from this same origin.
 const API_PATH = /\/(queue|playlist|submit|unsubmit|login|inbox|inbox\/ack|inbox\/ingest|account\/reset|reset|upload|uploads|audio|resolve|stream|health)\/?$/;
 

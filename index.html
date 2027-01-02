@@ -898,7 +898,7 @@
     </div>
 
   <aside id="v6Side" class="v6-stack">
-<section class="v6-panel v6-stack"><div class="eyebrow">Stage editorial</div><h2>Live metadata &amp; lyrics</h2><div class="v6-grid"><label>Title<input id="v6Title"></label><label>Artist / handle<input id="v6Artist"></label></div><label>Cover art HTTPS URL<input id="v6Cover" type="url"></label><label>Lyrics (empty = Instrumental)<textarea id="v6Lyrics" rows="6"></textarea></label><div class="v6-grid"><label>Scroll pace, px/s<input id="v6Pace" type="number" min="0" max="100" value="5"></label><label>Timing offset, seconds<input id="v6Offset" type="number" min="-600" max="600" value="0"></label></div><label><input type="checkbox" id="v6AutoPace" checked style="width:auto"> Auto-fit lyrics to track length</label><p class="eyebrow">Auto-fit spreads the lyrics over the track and holds on [Intro] / [Solo] / [Outro] sections; untick it to scroll at the manual pace. Suno clock is estimated; adjust offset while live. Native/YouTube use reported time.</p><details id="v6AiLyricsBox"><summary>AI lyric sync (OpenRouter)</summary><div class="v6-stack"><label>OpenRouter API key<input id="v6OpenRouterKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-..."></label><label>Model<input id="v6OpenRouterModel" value="google/gemini-2.5-flash" autocomplete="off" spellcheck="false"></label><label><input type="checkbox" id="v6AutoAiCue" checked style="width:auto"> Sync automatically when a track is cued or played</label><button type="button" id="v6RunAiCue" class="broadcast-button">Sync lyrics with AI</button><p id="v6AiCueStatus" role="status">Key stays in this browser; lyrics (and a local file's audio) go to openrouter.ai only.</p></div></details><button type="button" id="v6Apply" class="broadcast-button primary">Apply to stage</button></section>
+<section class="v6-panel v6-stack"><div class="eyebrow">Stage editorial</div><h2>Live metadata &amp; lyrics</h2><div class="v6-grid"><label>Title<input id="v6Title"></label><label>Artist / handle<input id="v6Artist"></label></div><label>Cover art HTTPS URL<input id="v6Cover" type="url"></label><label>Lyrics (empty = Instrumental)<textarea id="v6Lyrics" rows="6"></textarea></label><div class="v6-grid"><label>Scroll pace, px/s<input id="v6Pace" type="number" min="0" max="100" value="5"></label><label>Timing offset, seconds<input id="v6Offset" type="number" min="-600" max="600" value="0"></label><label title="Extra seconds after a Suno song's length before the deck moves on. Raise it if Suno songs are cut off at the end.">End buffer (s)<input id="v6EmbedGrace" type="number" min="0" max="60" step="1" value="15"></label></div><label><input type="checkbox" id="v6AutoPace" checked style="width:auto"> Auto-fit lyrics to track length</label><p class="eyebrow">Auto-fit spreads the lyrics over the track and holds on [Intro] / [Solo] / [Outro] sections; untick it to scroll at the manual pace. Suno clock is estimated; adjust offset while live. Native/YouTube use reported time.</p><details id="v6AiLyricsBox"><summary>AI lyric sync (OpenRouter)</summary><div class="v6-stack"><label>OpenRouter API key<input id="v6OpenRouterKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-..."></label><label>Model<input id="v6OpenRouterModel" value="google/gemini-2.5-flash" autocomplete="off" spellcheck="false"></label><label><input type="checkbox" id="v6AutoAiCue" checked style="width:auto"> Sync automatically when a track is cued or played</label><button type="button" id="v6RunAiCue" class="broadcast-button">Sync lyrics with AI</button><p id="v6AiCueStatus" role="status">Key stays in this browser; lyrics (and a local file's audio) go to openrouter.ai only.</p></div></details><button type="button" id="v6Apply" class="broadcast-button primary">Apply to stage</button></section>
 <section class="v6-panel v6-stack"><div class="eyebrow">Listener distribution</div><h2>Share Live Playlist</h2><label>Worker host key<input id="v6Key" type="password" autocomplete="off"></label><p class="eyebrow">Connect publishes this deck's current set to the existing public Worker queue.</p><button id="v6Connect" type="button" class="broadcast-button primary">Connect &amp; publish</button><p id="v6LiveStatus" role="status">Local only · not publishing</p><div class="v6-actions"><button type="button" id="v6CopyLink" class="broadcast-button">Copy Live Playlist Link</button><button type="button" id="v6CopyUrls" class="broadcast-button">Copy All Suno URLs</button><button type="button" id="v6OpenPlaylist" class="broadcast-button">Open playlist</button></div><p class="eyebrow">Phone remote: open this deck on your phone with the same host key, then switch that tab to Remote Mode. It plays no audio and controls this PC.</p><button type="button" id="btnRemoteMode" class="broadcast-button">Remote Mode (this device)</button></section>
 <section class="v6-panel v6-stack"><div class="eyebrow">Submissions</div><h2>Bot Inbox</h2><label><input type="checkbox" id="v6AutoApprove" style="width:auto"> Auto-Approve</label><button type="button" id="v6RefreshInbox" class="broadcast-button">Refresh Inbox</button><p id="v6InboxStatus" role="status">Connect Worker to receive submissions</p><div id="v6InboxList"></div></section></aside>
 </main>
@@ -1013,8 +1013,9 @@
       const STORAGE_KEY = 'aiu_a57_dj_deck_v2';
       const PARTY_PLAYLIST_KEY = 'aiu_party_playlist_v1';
       const SUNO_SYNC_KEY = 'aiu_suno_sync_v1';
-      const CACHE_KEY = 'aiu_resolve_cache_v2';
-      const OLD_CACHE_KEYS = ['aiu_resolve_cache_v1'];
+      // v3: drops lengths cached before Worker 3.8.1, which could be a neighbouring clip's (too short).
+      const CACHE_KEY = 'aiu_resolve_cache_v3';
+      const OLD_CACHE_KEYS = ['aiu_resolve_cache_v1', 'aiu_resolve_cache_v2'];
       const SETTINGS = {
         worker: 'aiu_worker_url',
         hostKey: 'aiu_host_key',
@@ -1037,6 +1038,8 @@
         openRouterModel: 'aiu_openrouter_model_v1',
         autoAiCue: 'aiu_lyric_ai_auto_v1',
         lyricCues: 'aiu_lyric_cues_v1',
+        // Not in RESET_KEYS: the Suno end buffer survives a deck Reset.
+        embedGrace: 'aiu_embed_grace_s_v1',
         syncMeta: 'aiu_sync_meta',
         writes: 'aiu_kv_writes'
       };
@@ -1078,7 +1081,13 @@
       const PLAYED_CAP = 200;
       const MAX_QUEUE_TRACKS = 500;
       const NATIVE_LOAD_TIMEOUT_MS = 12000;
-      const EMBED_START_GRACE_S = 6;
+      // Seconds added after a Suno song's length before the deck treats it as ended (the embed reports
+      // nothing, so this covers its start-up delay). Default; the host can change it in the Stage editor.
+      const EMBED_START_GRACE_S = 15;
+      const EMBED_GRACE_MAX_S = 60;
+      // The hidden Pre-cue embed waits this long after the main Suno embed is mounted, so the two
+      // frames do not load at the same moment.
+      const PRECUE_DEFER_MS = 4000;
       const EMBED_META_RETRY_MS = 15000;
       const EMBED_META_MAX_ATTEMPTS = 4;
       const SYNC_DEBOUNCE_MS = 6000;
@@ -1136,6 +1145,7 @@
       };
       const lockedStreams = {}; // songUuid -> true when /stream refused it this session
       let autoAdvance = false; // Auto-Next. OFF = Pause on End.
+      let embedGraceS = EMBED_START_GRACE_S; // Suno end buffer in seconds (0..60), from the Stage editor.
       let stageVideo = true; // Muted YouTube video mirror on Viewer Stage (default ON).
       let partyPlaylist = []; // Persistent Live-DJ Party Playlist (never seeded from historical Played backlog).
       let autoPlaylistPlayed = true; // Auto-Add on Played (default ON).
@@ -2978,9 +2988,30 @@
         if (frame && frame.getAttribute('src') !== 'about:blank') frame.src = 'about:blank';
       }
 
+      let preCueDeferTimer = null;
+      let preCueDeferUntil = 0;
+      function cancelPreCueDefer() {
+        clearTimeout(preCueDeferTimer);
+        preCueDeferTimer = null;
+        preCueDeferUntil = 0;
+      }
+
+      // Blank the Pre-cue frame now and mount it `ms` later. Until then mountPreCueEmbed() is a no-op.
+      function deferPreCueEmbed(ms) {
+        cancelPreCueDefer();
+        blankPreCueEmbed();
+        preCueDeferUntil = Date.now() + ms;
+        preCueDeferTimer = setTimeout(function () {
+          preCueDeferTimer = null;
+          preCueDeferUntil = 0;
+          mountPreCueEmbed();
+        }, ms);
+      }
+
       function mountPreCueEmbed() {
         const frame = document.getElementById('sunoPreCueFrame');
         if (!frame) return;
+        if (preCueDeferUntil > Date.now()) return;
         const src = preCueEmbedSrc(state.preCue);
         if (frame.getAttribute('src') !== src) frame.src = src;
       }
@@ -3027,6 +3058,7 @@
 
       function stopEmbed() {
         clearEmbedTimer();
+        cancelPreCueDefer();
         const iframe = document.getElementById('sunoEmbedFrame');
         if (iframe && iframe.getAttribute('src') !== 'about:blank') iframe.src = 'about:blank';
         state.lastMountedUuid = null;
@@ -3191,7 +3223,9 @@
           player.scLastBindAt = now;
           bindSoundCloud();
         }
-        if (scAdvanceLock > now || player.embedHold || player.scPaused || player.scFinished) return;
+        if (scAdvanceLock > now || player.embedHold || player.scFinished) return;
+        // Fallback only after the widget has reported playback on this mount and is not paused.
+        if (player.scPlaySeen !== true || player.scPaused) return;
         const row = findTrack(player.trackId) || state.nowPlaying;
         const np = state.nowPlaying;
         const dur = row && validDuration(row.durationSeconds)
@@ -3199,7 +3233,8 @@
           : (np && np.id === player.trackId && validDuration(np.durationSeconds) ? np.durationSeconds : null);
         if (!validDuration(dur)) return;
         const elapsed = v6.scTime + Math.max(0, now - v6.scTimeAt) / 1000;
-        if (elapsed < dur + (player.scHasTime ? 1.5 : 3)) return;
+        // Long enough that the widget's own finish event always gets there first.
+        if (elapsed < dur + (player.scHasTime ? 6.0 : 10.0)) return;
         Slots.seal(state);
         const cue = state.preCue;
         const hasNext = !!(cue && (!np || cue.id !== np.id));
@@ -3529,7 +3564,7 @@
         stopSoundCloud();
         showMode('embed');
         mountEmbed(track, forceReload, play);
-        mountPreCueEmbed();
+        deferPreCueEmbed(PRECUE_DEFER_MS);
         // Suno's player is normal playback, including when a direct file was refused.
         scheduleEmbedAdvance(track);
       }
@@ -3543,6 +3578,7 @@
         player.embedTick = null;
         player.embedGeneration = (player.embedGeneration || 0) + 1;
         player.embedDeadline = 0;
+        player.embedLoadedAt = 0;
         player.embedHold = false;
         player.embedLengthKnown = false;
         player.embedForId = null;
@@ -3561,7 +3597,47 @@
         let started = state.nowPlaying && track && state.nowPlaying.id === track.id ? state.nowPlaying.startedAt : null;
         if (!(started > 0)) started = track && track.startedAt;
         if (!(started > 0)) started = Date.now();
-        return started + (dur + EMBED_START_GRACE_S) * 1000 + (player.embedPauseMs || 0);
+        // The song cannot start before its frame has loaded: count from the later of the two.
+        started = Math.max(started, player.embedLoadedAt || 0);
+        return started + (dur + embedGraceS) * 1000 + (player.embedPauseMs || 0);
+      }
+
+      // The Suno frame finished loading. The time it took is not part of the song, so an armed
+      // deadline is recomputed from the load moment (plus any Hold time and +30s already added).
+      function onEmbedFrameLoaded(now) {
+        if (player.mode !== 'embed' || player.embedEnded) return false;
+        const track = findTrack(player.trackId) || state.nowPlaying;
+        if (!track || track.id !== player.trackId) return false;
+        if (!(player.embedLengthKnown && player.embedDeadline > 0)) {
+          player.embedLoadedAt = now;
+          return true;
+        }
+        updateEmbedPause(now);
+        const dur = validDuration(track.durationSeconds) ? track.durationSeconds : state.nowPlaying && state.nowPlaying.durationSeconds;
+        if (!validDuration(dur)) {
+          player.embedLoadedAt = now;
+          return true;
+        }
+        const before = embedEndAt(track, dur);
+        player.embedLoadedAt = now;
+        player.embedDeadline += Math.max(0, embedEndAt(track, dur) - before);
+        return true;
+      }
+
+      function parseEmbedGrace(raw) {
+        if (raw === null || raw === undefined || String(raw).trim() === '') return EMBED_START_GRACE_S;
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return EMBED_START_GRACE_S;
+        return Math.min(EMBED_GRACE_MAX_S, Math.max(0, Math.round(n)));
+      }
+
+      // Stage-editor "End buffer (s)". A change also moves the countdown that is running now.
+      function setEmbedGrace(raw) {
+        const next = parseEmbedGrace(raw);
+        if (player.embedDeadline > 0) player.embedDeadline += (next - embedGraceS) * 1000;
+        embedGraceS = next;
+        lsSet(SETTINGS.embedGrace, String(next));
+        renderAutoRow();
       }
 
       function updateEmbedPause(now) {
@@ -3712,8 +3788,9 @@
           sendYouTubeListening();
         }
         if (ytAdvanceLock > now || player.embedHold) return;
-        const ytRunning = !player.ytPaused && player.ytState !== 2 && player.ytState !== 3 && player.ytState !== 0;
-        if (!ytRunning) return;
+        // Fallback only while YouTube itself reports PLAYING (1). Unstarted, cued, buffering or an
+        // unknown state never runs the wall clock, so a slow start cannot cut the video short.
+        if (player.ytPaused || player.ytState !== 1) return;
         const row = findTrack(player.trackId) || state.nowPlaying;
         const np = state.nowPlaying;
         const dur = row && validDuration(row.durationSeconds)
@@ -3721,7 +3798,8 @@
           : (np && np.id === player.trackId && validDuration(np.durationSeconds) ? np.durationSeconds : null);
         if (!validDuration(dur)) return;
         const elapsed = v6.ytTime + Math.max(0, now - v6.ytTimeAt) / 1000;
-        const grace = player.ytHasTime ? 0.75 : 1.0;
+        // Long enough that YouTube's own ENDED (0) event always gets there first.
+        const grace = player.ytHasTime ? 5.0 : 8.0;
         if (elapsed < dur + grace) return;
         Slots.seal(state);
         const cue = state.preCue;
@@ -3758,6 +3836,7 @@
 
       function scheduleEmbedAdvance(track) {
         clearEmbedTimer();
+        setPauseButton(false);
         player.embedForId = track.id;
         updateEmbedPause(Date.now());
         armEmbedDeadline(track);
@@ -6065,9 +6144,26 @@
             setPauseButton(true);
           }
           v6Broadcast();
+        } else if (player.mode === 'embed' && !player.embedEnded) {
+          // The Suno frame has no pause API. Pause here holds the deck's end-of-song timer so a song
+          // paused inside the frame is not cut off; Resume lets it run again.
+          toggleEmbedHold();
+          setStatus(player.embedHold
+            ? 'Timer on Hold — pause the song in the Suno player too; tap Resume when it plays again'
+            : 'Timer running again', 'info');
         } else {
           setStatus('Use the Suno embed controls to pause or resume', 'info');
         }
+      }
+
+      // Hold / Resume for the Suno countdown (the Hold button, Pause on the deck and Pause from the phone remote).
+      function toggleEmbedHold() {
+        updateEmbedPause(Date.now());
+        player.embedHold = !player.embedHold;
+        updateEmbedPause(Date.now());
+        if (player.mode === 'embed') setPauseButton(player.embedHold);
+        renderAutoRow();
+        v6Broadcast();
       }
 
       function copyPlayed() {
@@ -6193,7 +6289,7 @@
           const scRunning = !player.scPaused;
           return {seconds:v6.scTime+(scRunning?Math.max(0,Date.now()-v6.scTimeAt)/1000:0),running:scRunning};
         }
-        const elapsed=(Date.now()-(state.nowPlaying.startedAt||Date.now())-(player.embedPauseMs||0)-(player.embedPausedAt?Date.now()-player.embedPausedAt:0))/1000;
+        const elapsed=(Date.now()-Math.max(state.nowPlaying.startedAt||Date.now(),player.embedLoadedAt||0)-(player.embedPauseMs||0)-(player.embedPausedAt?Date.now()-player.embedPausedAt:0))/1000;
         return {seconds:Math.max(0,elapsed),running:!player.embedHold,estimated:true};
       }
       function v6Broadcast() {
@@ -7536,6 +7632,10 @@
         for (const [id, k] of [['v6Pace', 'pace'], ['v6Offset', 'offset']]) {
           $v6(id).addEventListener('input', () => { v6[k] = Number($v6(id).value) || 0; v6Broadcast(); });
         }
+        embedGraceS = parseEmbedGrace(lsGet(SETTINGS.embedGrace));
+        $v6('v6EmbedGrace').value = String(embedGraceS);
+        $v6('v6EmbedGrace').addEventListener('input', () => { if ($v6('v6EmbedGrace').value.trim() !== '') setEmbedGrace($v6('v6EmbedGrace').value); });
+        $v6('v6EmbedGrace').addEventListener('change', () => { setEmbedGrace($v6('v6EmbedGrace').value); $v6('v6EmbedGrace').value = String(embedGraceS); });
         $v6('v6Lyrics').addEventListener('input', () => { v6.lyricsEdited = true; });
         v6.autoPace = parseAutoPlaylistPlayedSetting(lsGet(SETTINGS.autoPace));
         $v6('v6AutoPace').checked = v6.autoPace;
@@ -7708,10 +7808,7 @@
         });
 
         document.getElementById('btnHold').addEventListener('click', function () {
-          updateEmbedPause(Date.now());
-          player.embedHold = !player.embedHold;
-          updateEmbedPause(Date.now());
-          renderAutoRow();
+          toggleEmbedHold();
         });
 
         document.getElementById('btnRetryLength').addEventListener('click', function () { retryEmbedLength(true); });
@@ -7723,6 +7820,8 @@
         });
         document.getElementById('sunoEmbedFrame').addEventListener('load', function () {
           if (player.mode !== 'embed') return;
+          const src = this.getAttribute('src') || '';
+          if (!player.embedEnded && src && src !== 'about:blank') onEmbedFrameLoaded(Date.now());
           player.embedLoadState = 'loaded (playback unconfirmed)';
           renderAutoRow();
         });
@@ -8056,7 +8155,11 @@
           seekTo: seekSoundCloud,
           clock: function () { return { seconds: v6.scTime, at: v6.scTimeAt, paused: !!player.scPaused, ready: !!player.scReady, hasTime: !!player.scHasTime }; }
         },
+        embedGrace: function () { return embedGraceS; },
+        preCueDeferredUntil: function () { return preCueDeferUntil; },
         testing: {
+          // The same path the Suno frame's own load event takes, at a chosen moment.
+          embedLoaded: function (at) { return onEmbedFrameLoaded(typeof at === 'number' ? at : Date.now()); },
           expireClock: function () {
             if (player.mode !== 'embed' || player.embedEnded) return false;
             if (!player.embedLengthKnown) armEmbedDeadline(findTrack(player.trackId) || state.nowPlaying);
