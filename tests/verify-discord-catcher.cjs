@@ -108,6 +108,10 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
       p.on('pageerror', (e) => errors.push(e.message));
       await p.goto(BASE);
       await until(p, () => !!window.__aiuDeck);
+      // Real Chrome (MV3): #v6InboxList is only laid out on the Bot Inbox tab, and innerText of a hidden list is empty.
+      const inboxTab = p.locator('[data-view=inbox]');
+      await inboxTab.waitFor({ state: 'visible', timeout: 15000 });
+      await inboxTab.click();
       return p;
     };
     let deck = await openDeck();
@@ -208,6 +212,9 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     deck.on('pageerror', (e) => errors.push(e.message));
     await deck.goto(BASE + '?preexisting=1', { waitUntil: 'domcontentloaded' });
     await until(deck, () => !!window.__aiuDeck);
+    // Same as openDeck(): show the Bot Inbox tab so #v6InboxList innerText keeps its line breaks.
+    await deck.locator('[data-view=inbox]').waitFor({ state: 'visible', timeout: 15000 });
+    await deck.locator('[data-view=inbox]').click();
     // 1-Track Limit OFF from here on: the voice-drawer check below needs both links of one author to reach the Bot Inbox.
     await until(deck, () => {
       const b = document.getElementById('btnOnePerUser');

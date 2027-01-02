@@ -9,7 +9,7 @@ body.stage-page{background:black}
 .broadcast-page .stage-canvas{background:linear-gradient(95deg,#100c19da,#100e18f5 60%),url(assets/castle-ice.webp) center/cover}
 .broadcast-page :is(.stage-art,.stage-next img,.playlist-row-public img)[src$="icons/icon-512.png"]{content:url(assets/castle-ice.webp);object-fit:cover;object-position:64% 50%}
 .broadcast-page .stage-art,.broadcast-page .stage-next img{border-radius:1.3cqh}
-.stage-info{background:none}
+.stage-info{background:#0b0c12;border-radius:1.1cqh;padding:1.4cqh 1.8cqw;contain:layout style;isolation:isolate}
 .stage-header{gap:1.3cqw;border-bottom:1px solid #b62d50;letter-spacing:.12em}
 .stage-header .status{color:#ffb5c6;font-family:Mono}
 .stage-info .eyebrow,.stage-rail h2{color:var(--lilac)}

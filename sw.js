@@ -137,7 +137,7 @@ self.addEventListener('fetch', function (event) {
 
   event.respondWith(
     fetch(request).then(function (response) {
-      const shellFile = /\.(html|js|css|json|png|svg|webp)$/.test(url.pathname) || url.pathname.indexOf('/icons/') !== -1;
+      const shellFile = /\.(html|js|css|json|png|svg|webp|woff)$/.test(url.pathname) || url.pathname.indexOf('/icons/') !== -1;
       if (response && response.ok && shellFile) {
         const copy = response.clone();
         caches.open(CACHE).then(function (cache) {
