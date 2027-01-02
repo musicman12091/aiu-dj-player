@@ -30,15 +30,18 @@ const passed = [];
 const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
 (async () => {
-  // ---- Static & repo guard: 0 diffs in tools/discord-link-catcher/ and worker/, sw.js v17, 0 backdrop-filter
-  const catcherWorkerDiff = execFileSync('git', ['diff', '5d6f65c', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
-  const catcherWorkerStatus = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
-  assert.equal(catcherWorkerDiff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 5d6f65c');
-  assert.equal(catcherWorkerStatus, '', 'tools/discord-link-catcher/ and worker/ must have 0 untracked/dirty files');
+  // ---- Static & repo guard: 0 diffs in the two extensions under tools/ (worker/ is not frozen: Worker 3.7.0 adds
+  //      the remote bus), sw.js v17, 0 backdrop-filter
+  const FROZEN = ['tools/discord-link-catcher/', 'tools/suno-playlist-bridge/'];
+  const frozenDiff = execFileSync('git', ['diff', '5d6f65c', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
+  const frozenStatus = execFileSync('git', ['status', '--porcelain', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
+  assert.equal(frozenDiff, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
+  assert.equal(frozenStatus, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 untracked/dirty files');
+  assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.7\.0';/);
   assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v17';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/discord-link-catcher/ and worker/, sw.js v17, 0 backdrop-filter blur');
+  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/, Worker 3.7.0, sw.js v17, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
@@ -47,6 +50,12 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args })
     .catch(() => chromium.launch({ channel: 'chrome', headless: true, args }));
   try {
+    // AIU_REMOTE_ONLY=1 runs just the mobile remote check (a quick loop while working on it).
+    if (process.env.AIU_REMOTE_ONLY === '1') {
+      await remoteE2E(browser);
+      console.log('SUMMARY v6 broadcast (remote only): ' + passed.length + ' groups passed');
+      return;
+    }
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
     const errors = [], calls = [];
     // For the v6.1.3 hygiene checks: every /inbox/ack body is recorded, and GET /inbox can be held open so the deck's inbox stays busy.
@@ -293,7 +302,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.ok(guest && guest.owner === 'guest' && guest.subId === sub.body.id);
     assert.ok(!JSON.stringify(stored).includes('private note'));
     assert.ok(![...W.kv.m.keys()].some((k) => k.startsWith('sub:')), 'request removed after ack');
-    assert.deepEqual(calls.filter((c) => c.method === 'POST').slice(-2).map((c) => c.path), ['/queue', '/inbox/ack']);
+    assert.deepEqual(calls.filter((c) => c.method === 'POST' && c.path !== '/remote/state').slice(-2).map((c) => c.path), ['/queue', '/inbox/ack']);
     await host.waitForFunction((want) => { const t = window.__aiuDeck.getState().tracks.find((x) => x.songUuid === '33333333-3333-4333-8333-333333333333'); return t && t.lyrics === want; }, lyricsFor(C));
     ok('inbox accept publishes before ack; the cued row fetches its lyrics');
 
@@ -302,7 +311,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     for (let i = 0; i < 46 && calls.filter((c) => c.path === '/inbox').length === inboxBefore; i++) await sleep(500);
     const quick = calls.filter((c) => c.path === '/inbox').slice(inboxBefore);
     assert.ok(quick.length >= 1, 'a scheduled inbox poll ran');
-    assert.ok(quick.every((c) => /^\?since=\d+$/.test(c.search)), 'scheduled polls carry ?since=: ' + JSON.stringify(quick));
+    assert.ok(quick.every((c) => /^\?since=\d+&rcmdSince=\d+$/.test(c.search)), 'scheduled polls carry ?since= (and ask for remote commands): ' + JSON.stringify(quick));
     assert.equal(W.ops.list, listsBefore, 'no KV list for an idle inbox');
     // ...and a new request still shows up on the next scheduled poll
     const sub2 = await W.call('/submit', { url: 'https://suno.com/song/99999999-9999-4999-8999-999999999999', name: 'Guest', pin: '1234' });
@@ -1467,8 +1476,319 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     }
     assert.deepEqual(errors, []);
     ok('no page errors and no overflow at 412x915 and 1280x720');
+    await ctx.close();
+    await remoteE2E(browser);
     console.log('SUMMARY v6 broadcast: ' + passed.length + ' groups passed (screenshots in scratch/)');
   } finally {
     await browser.close();
   }
 })().catch((e) => { console.error(e); console.log('FAIL v6 broadcast'); process.exitCode = 1; });
+
+/* Worker 3.7.0 mobile remote, end to end. Two browser contexts that share nothing but the Worker:
+   the PC master deck at 1280x720 and a phone at 412x915 on ?remote=1. Worker traffic is answered by
+   this repo's own worker/src/index.js over a fresh in-memory KV. The phone must stay silent (no
+   iframe, no audio element, no Web Audio, no provider request), every tap must run on the PC, and
+   reloading or closing the phone must not disturb the PC's playback. */
+async function remoteE2E(browser) {
+  const R = await loadWorker(REPO);
+  const E = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', F = 'abababab-abab-4bab-8bab-abababababab';
+  const rCalls = [], rErrors = [], phoneRequests = [];
+  const wire = async (c, who) => {
+    c.on('page', (p) => p.on('pageerror', (e) => rErrors.push(who + ': ' + e.message)));
+    await c.route('**/*', async (route) => {
+      const req = route.request(), u = new URL(req.url());
+      if (who === 'phone') phoneRequests.push({ method: req.method(), host: u.hostname, path: u.pathname, type: req.resourceType() });
+      if (u.hostname === '127.0.0.1') return route.continue();
+      if (u.hostname.endsWith('workers.dev')) {
+        const one = [];
+        const at = Date.now();
+        await fulfillFromWorker(route, R, one, BASE);
+        for (const x of one) rCalls.push(Object.assign(x, { who, at }));
+        return;
+      }
+      if (u.hostname.includes('youtube.com') && u.pathname.startsWith('/oembed')) return route.fulfill({ status: 200, json: {}, headers: { 'access-control-allow-origin': '*' } });
+      if (/\.(jpe?g|png|webp)$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+      if (req.resourceType() === 'script' || /\.m?js$/i.test(u.pathname)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
+      return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><p>Provider fixture (test only)</p>' });
+    });
+  };
+  const pcCtx = await browser.newContext({ viewport: { width: 1280, height: 720 }, serviceWorkers: 'block' });
+  const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  await wire(pcCtx, 'pc');
+  // When the deck itself starts each mirror write (its own clock): arrival times here carry routing jitter.
+  await pcCtx.addInitScript(() => {
+    window.__remoteStateSends = [];
+    const realFetch = window.fetch;
+    window.fetch = function (input, init) {
+      if (String(input && input.url ? input.url : input).endsWith('/remote/state') && init && init.method === 'POST') window.__remoteStateSends.push(Date.now());
+      return realFetch.apply(this, arguments);
+    };
+  });
+  await wire(phoneCtx, 'phone');
+  const until = async (what, fn, ms) => {
+    const end = Date.now() + (ms || 20000);
+    let last;
+    for (;;) {
+      try { last = await fn(); } catch (e) { last = 'error: ' + e.message.split('\n')[0]; }
+      if (last === true) return;
+      if (Date.now() > end) throw new Error('timed out waiting for ' + what + ' (last: ' + JSON.stringify(last) + ')');
+      await sleep(150);
+    }
+  };
+  const callsOf = (who, path, method) => rCalls.filter((c) => c.who === who && (!path || c.path === path) && (!method || c.method === method));
+
+  // ---- PC master: a small set, connected and publishing
+  const pc = await pcCtx.newPage();
+  await pc.goto(BASE);
+  await pc.waitForFunction(() => !!window.__aiuDeck);
+  const pcState = () => pc.evaluate(() => { const s = window.__aiuDeck.getState(); return { np: s.nowPlaying && { id: s.nowPlaying.id, songUuid: s.nowPlaying.songUuid, startedAt: s.nowPlaying.startedAt }, cue: s.preCue && s.preCue.songUuid, queued: s.tracks.filter((t) => t.status === 'queued').map((t) => ({ id: t.id, songUuid: t.songUuid, title: t.title, submittedBy: t.submittedBy || null })) }; });
+  await pc.locator('#inputSunoUrl').fill(['https://suno.com/song/' + A, 'https://suno.com/song/' + B2, 'https://suno.com/song/' + C, 'Card one - @Host'].join('\n'));
+  await pc.locator('#btnFetchAndSubmit').click();
+  await pc.waitForFunction(() => window.__aiuDeck.getState().tracks.length === 4);
+  assert.equal(callsOf('pc').filter((c) => c.key).length, 0, 'a deck that is not connected sends nothing with the host key');
+  await pc.locator('button[data-view=share]').click();
+  assert.equal(await pc.locator('#btnRemoteMode').isVisible(), true, '#btnRemoteMode is in Share');
+  await pc.locator('#v6Key').fill(KEY);
+  await pc.locator('#v6Connect').click();
+  await pc.waitForFunction(() => /Live set published/.test(document.querySelector('#v6LiveStatus').textContent));
+  await until('the PC master to save its mirror', async () => !!R.kv.value('remote:state'));
+  const mirror0 = JSON.parse(R.kv.value('remote:state'));
+  assert.deepEqual(Object.keys(mirror0), ['issuedAt', 'masterHostId', 'nowPlaying', 'preCue', 'clock', 'tracks', 'inbox', 'toggles', 'hygieneTossed', 'lyricOffset']);
+  assert.deepEqual([mirror0.nowPlaying, mirror0.preCue.songUuid, mirror0.tracks.length, mirror0.tracks[0].songUuid, mirror0.toggles.autoNext, mirror0.toggles.blockRepeats, mirror0.lyricOffset], [null, A, 4, A, false, true, 0]);
+  assert.ok(![...R.kv.m.values()].some((v) => String(v.value).includes(KEY)), 'the host key is stored nowhere in the Worker');
+  assert.ok(!/lyrics|Auto lyrics/.test(R.kv.value('remote:state')), 'no lyrics in the mirror');
+  ok('remote: PC master (1280x720) connects and saves a key-free mirror under remote:state');
+
+  // ---- 401 unauthed: the remote bus answers nobody without the key, and /queue shows none of it
+  for (const [path, body] of [['/remote/state'], ['/remote/state?since=0'], ['/remote/state', { tracks: [] }], ['/remote/cmd', { cmdId: 'cmd_unauth1', action: 'transport', payload: { op: 'stop' } }], ['/remote/ack', { ids: [] }], ['/inbox?rcmdSince=0']]) {
+    for (const key of [undefined, 'wrong-key']) {
+      const r = await R.call(path, body, key);
+      assert.deepEqual([r.status, r.body.error], [401, 'unauthorized'], path + ' with ' + key);
+    }
+  }
+  const publicQueue = await R.call('/queue');
+  assert.equal(publicQueue.status, 200);
+  assert.ok(!/remote|rcmd|masterHostId|toggles|h_[0-9a-z]+_[0-9a-z]{6}/.test(JSON.stringify(publicQueue.body)), 'GET /queue carries nothing from the remote bus');
+  assert.equal((await pcState()).np, null, 'the unauthorised Stop changed nothing');
+  ok('remote: 401 without the host key on every /remote route; public /queue leaks nothing');
+
+  // ---- Phone remote (412x915, ?remote=1): strict zero audio, mirrors the PC
+  const phone = await phoneCtx.newPage();
+  const zeroAudio = () => phone.evaluate(() => ({
+    media: document.querySelectorAll('iframe, audio, video, embed, object').length,
+    keepAlive: window.__aiuDeck.keepAlive(),
+    unlocked: window.__aiuDeck.playbackUnlocked(),
+    keys: Object.keys(localStorage).sort()
+  }));
+  const QUIET = { media: 0, keepAlive: { active: false, gain: 0, contextState: 'none' }, unlocked: false, keys: ['aiu_host_key', 'aiu_worker_url'] };
+  // No key yet: it asks for one and calls nothing.
+  await phone.goto(BASE + '?remote=1');
+  await phone.waitForFunction(() => /host key/i.test(document.querySelector('#remoteStatus').textContent));
+  assert.equal(await phone.locator('#remoteBadge').textContent(), 'REMOTE | PC MASTER');
+  assert.equal(await phone.locator('#remoteKeyForm').isVisible(), true);
+  assert.equal(callsOf('phone').length, 0, 'an unpaired remote makes no Worker call');
+  // A wrong key is refused, said plainly, and not polled again.
+  await phone.locator('#remoteKey').fill('wrong-key');
+  await phone.locator('#remoteKeyForm button').tap();
+  await phone.waitForFunction(() => /rejected/i.test(document.querySelector('#remoteStatus').textContent));
+  const deniedCalls = callsOf('phone').length;
+  assert.deepEqual(callsOf('phone').map((c) => c.status), [401]);
+  await sleep(2600);
+  assert.equal(callsOf('phone').length, deniedCalls, 'a refused key is not retried on a timer');
+  // The right key, typed on the phone.
+  await phone.locator('#remoteKey').fill(KEY);
+  await phone.locator('#remoteKeyForm button').tap();
+  await phone.waitForFunction(() => !!window.__aiuDeck.remote.view().state);
+  assert.equal(await phone.evaluate(() => window.__aiuDeck.remote.mode), true);
+  assert.equal(await pc.evaluate(() => window.__aiuDeck.remote.mode), false);
+  assert.match(await phone.locator('#remoteStatus').textContent(), /mirroring PC master/);
+  assert.equal(await phone.locator('#remoteKeyForm').isHidden(), true);
+  assert.equal(await phone.locator('#deckMain').isHidden(), true, 'the deck itself is not shown on a remote');
+  assert.deepEqual(await zeroAudio(), QUIET, 'phone: 0 iframes, 0 audio elements, no Web Audio, nothing but its pairing in storage');
+  await until('the phone queue to mirror the PC', async () => (await phone.locator('#remoteQueue .remote-row').count()) === 4);
+  assert.match(await phone.locator('#remoteUpNext').textContent(), /1111/);
+  assert.equal(await phone.locator('#remoteNowTitle').textContent(), 'Nothing playing');
+  assert.deepEqual(await phone.locator('#remoteToggles button').evaluateAll((els) => els.map((b) => b.dataset.toggle)), ['autoNext', 'stageVideo', 'onePerUser', 'blockRepeats', 'autoApprove', 'autoPlaylistPlayed']);
+  ok('remote: phone (412x915, ?remote=1) shows REMOTE | PC MASTER, pairs with the host key, mirrors the queue, 0 audio / 0 iframes');
+
+  // ---- transport: Play next on the phone starts playback on the PC; the phone clock ticks on its own
+  const row = (text) => phone.locator('#remoteQueue .remote-row').filter({ hasText: text });
+  await phone.locator('[data-remote-transport=next]').tap();
+  await until('Play next to run on the PC', async () => { const s = await pcState(); return (s.np && s.np.songUuid === A) || s; });
+  await pc.waitForFunction((a) => document.querySelector('#sunoEmbedFrame').src.includes(a), A);
+  await phone.waitForFunction(() => /1111/.test(document.querySelector('#remoteNowTitle').textContent));
+  await until('the phone to show a running clock', async () => { const v = await phone.evaluate(() => window.__aiuDeck.remote.view().position); return (v && v.running === true) || v; });
+  // Once the length is known the mirror is settled; the deck's own end-of-song countdown is pushed well past this check.
+  await phone.waitForFunction(() => /\/ 1:30/.test(document.querySelector('#remoteClock').textContent));
+  const extend = async () => {
+    await pc.waitForFunction(() => window.__aiuDeck.player.embedDeadline > Date.now());
+    await pc.evaluate(() => { for (let i = 0; i < 12; i++) document.getElementById('btnPlus30').click(); });
+  };
+  await extend();
+  await sleep(2500);
+  const statePosts = callsOf('pc', '/remote/state', 'POST').length, phonePolls = await phone.evaluate(() => window.__aiuDeck.remote.view().issuedAt);
+  const t0 = await phone.evaluate(() => window.__aiuDeck.remote.view().position.sec);
+  await sleep(3200);
+  const t1 = await phone.evaluate(() => window.__aiuDeck.remote.view().position.sec);
+  assert.ok(t1 - t0 > 2.5 && t1 - t0 < 4.5, 'the phone clock ticks locally: ' + t0 + ' -> ' + t1);
+  assert.match(await phone.locator('#remoteClock').textContent(), /^\d+:\d\d \/ 1:30$/);
+  assert.equal(await phone.evaluate(() => window.__aiuDeck.remote.view().issuedAt), phonePolls, 'no new mirror was needed for the clock');
+  assert.equal(callsOf('pc', '/remote/state', 'POST').length, statePosts, 'a playing song costs no /remote/state write (0 bare clock writes)');
+  ok('remote: phone Play next runs on the PC; the phone clock ticks locally with 0 clock writes');
+
+  // ---- queue: Up next, Play now, Remove, Add, Move
+  await row('3333').locator('[data-act=swap_up_next]').tap();
+  await until('Up next to run on the PC', async () => { const s = await pcState(); return s.cue === C || s; });
+  await phone.waitForFunction(() => /3333/.test(document.querySelector('#remoteUpNext').textContent));
+  await row('2222').locator('[data-act=play_now]').tap();
+  await until('Play now to run on the PC', async () => { const s = await pcState(); return (s.np && s.np.songUuid === B2) || s; });
+  await pc.waitForFunction((b) => document.querySelector('#sunoEmbedFrame').src.includes(b), B2);
+  await phone.waitForFunction(() => /2222/.test(document.querySelector('#remoteNowTitle').textContent));
+  await extend();
+  await row('Card one').locator('[data-act=remove_track]').tap();
+  await until('Remove to run on the PC', async () => { const s = await pcState(); return !s.queued.some((t) => t.title === 'Card one') || s; });
+  // The host is typing on the PC while the phone adds tracks: the PC's Add box is left as it was.
+  await pc.locator('button[data-view=queue]').click();
+  await pc.locator('#inputSunoUrl').fill('host is typing');
+  await phone.locator('#remoteAddText').fill('https://suno.com/song/' + D + '\nPhone card - @Remote\nhttps://www.youtube.com/watch?v=' + YT);
+  await phone.locator('#remoteAddForm button').tap();
+  await until('the phone\'s links to be added on the PC', async () => { const s = await pcState(); return (s.queued.some((t) => t.songUuid === D) && s.queued.some((t) => t.title === 'Phone card') && s.queued.some((t) => t.songUuid === 'yt-' + YT)) || s; });
+  assert.equal(await pc.locator('#inputSunoUrl').inputValue(), 'host is typing');
+  assert.equal(await phone.locator('#remoteAddText').inputValue(), '', 'the phone\'s Add box clears once the links are sent');
+  await pc.locator('#inputSunoUrl').fill('');
+  await until('the phone to list the new rows', async () => (await row('Phone card').count()) === 1 && (await row('4444').count()) === 1);
+  const before = (await pcState()).queued.filter((t) => t.songUuid !== C).map((t) => t.songUuid);
+  assert.equal(before[0], D, 'first row after Up Next is the song the phone added: ' + before);
+  await row('4444').locator('[data-act=move_down]').tap();
+  await until('Move down to run on the PC', async () => { const q = (await pcState()).queued.filter((t) => t.songUuid !== C).map((t) => t.songUuid); return (q[1] === D && q[0] === before[1]) || q; });
+  await row('4444').locator('[data-act=move_up]').tap();
+  await until('Move up to run on the PC', async () => { const q = (await pcState()).queued.filter((t) => t.songUuid !== C).map((t) => t.songUuid); return q[0] === D || q; });
+  ok('remote: phone Up next, Play now, Remove, Add (links, title card, YouTube) and Move run on the PC');
+
+  // ---- inbox: a Discord capture that exists only on the PC is approved from the phone; a guest request is rejected
+  await pc.evaluate((d) => window.postMessage(Object.assign({ type: 'AIU_DISCORD_CAPTURE' }, d), location.origin), { url: 'https://suno.com/song/' + E, submittedBy: 'Dana', blurb: 'spin this' });
+  await pc.waitForFunction(() => !!localStorage.getItem('aiu_discord_captures_v1'));
+  const inboxRow = (text) => phone.locator('#remoteInbox .remote-row').filter({ hasText: text });
+  await until('the PC\'s Discord capture to reach the phone', async () => (await inboxRow('Dana').count()) === 1);
+  assert.match(await inboxRow('Dana').innerText(), /Dana · Discord · on the PC[\s\S]*spin this/);
+  await inboxRow('Dana').locator('[data-act=approve]').tap();
+  await until('the phone\'s Approve to run on the PC', async () => { const s = await pcState(); return s.queued.some((t) => t.songUuid === E && t.submittedBy === 'Dana') || s; });
+  assert.equal(await pc.evaluate(() => localStorage.getItem('aiu_discord_captures_v1')), null, 'the capture left the PC inbox');
+  await until('the phone inbox to empty', async () => (await phone.locator('#remoteInbox .remote-row').count()) === 0);
+  const sub = await R.call('/submit', { url: 'https://suno.com/song/' + F, name: 'Gwen', pin: '4321' });
+  assert.equal(sub.body.ok, true);
+  await until('the guest request to reach the phone (picked up by the 2.5 s check)', async () => (await inboxRow('Gwen').count()) === 1, 15000);
+  await inboxRow('Gwen').locator('[data-act=reject]').tap();
+  await until('the phone\'s Reject to remove the request from the Worker', async () => ![...R.kv.m.keys()].some((k) => k.startsWith('sub:')));
+  assert.ok(!(await pcState()).queued.some((t) => t.songUuid === F), 'a rejected request is not queued');
+  await until('the phone inbox to empty again', async () => (await phone.locator('#remoteInbox .remote-row').count()) === 0);
+  ok('remote: phone approves a PC-only Discord capture and rejects a Worker guest request');
+
+  // ---- toggles and lyric offset
+  const toggle = (name) => phone.locator('#remoteToggles [data-toggle=' + name + ']');
+  assert.equal((await toggle('autoNext').textContent()).trim(), 'Auto-Next: OFF');
+  await toggle('autoNext').tap();
+  await until('Auto-Next ON on the PC', async () => (await pc.evaluate(() => window.__aiuDeck.autoNext())) === true);
+  await phone.waitForFunction(() => document.querySelector('#remoteToggles [data-toggle=autoNext]').textContent.trim() === 'Auto-Next: ON');
+  assert.equal(await pc.evaluate(() => localStorage.getItem('aiu_auto_next_v2')), 'on', 'the PC keeps the setting the phone chose');
+  await toggle('blockRepeats').tap();
+  await until('Block Repeats OFF on the PC', async () => (await pc.evaluate(() => window.__aiuDeck.blockRepeats())) === false);
+  await phone.waitForFunction(() => document.querySelector('#remoteToggles [data-toggle=blockRepeats]').textContent.trim() === 'Block Repeats: OFF');
+  await toggle('blockRepeats').tap();
+  await until('Block Repeats back ON on the PC', async () => (await pc.evaluate(() => window.__aiuDeck.blockRepeats())) === true);
+  await toggle('autoNext').tap();
+  await until('Auto-Next back OFF on the PC', async () => (await pc.evaluate(() => window.__aiuDeck.autoNext())) === false);
+  const offset = () => pc.evaluate(() => [window.__aiuDeck.remote.master().lyricOffset, document.querySelector('#v6Offset').value]);
+  await phone.locator('[data-remote-offset="2"]').tap();
+  await phone.locator('[data-remote-offset="2"]').tap();
+  await until('+2s twice on the PC', async () => { const o = await offset(); return (o[0] === 4 && o[1] === '4') || o; });
+  await phone.waitForFunction(() => document.querySelector('#remoteOffset').textContent === '+4s');
+  await phone.locator('[data-remote-offset="-2"]').tap();
+  await until('-2s on the PC', async () => { const o = await offset(); return (o[0] === 2 && o[1] === '2') || o; });
+  // The same command delivered twice (a retry) runs once.
+  for (let i = 0; i < 2; i++) assert.equal((await R.call('/remote/cmd', { cmdId: 'cmd_same_twice', action: 'lyric_offset', payload: { delta: 2 } }, KEY)).status, 200);
+  await until('the duplicate cmdId to be run once', async () => { const o = await offset(); return o[0] === 4 || o; });
+  await until('both copies to be acknowledged', async () => ![...R.kv.m.keys()].some((k) => k.startsWith('rcmd:')));
+  await sleep(2800);
+  assert.deepEqual(await offset(), [4, '4'], 'a repeated cmdId is not applied again');
+  await phone.locator('[data-remote-offset="0"]').tap();
+  await until('0s on the PC', async () => { const o = await offset(); return (o[0] === 0 && o[1] === '0') || o; });
+  await phone.waitForFunction(() => document.querySelector('#remoteOffset').textContent === '0s');
+  const ring = await pc.evaluate(() => window.__aiuDeck.remote.master().ring);
+  assert.ok(ring.length <= 200 && ring.includes('cmd_same_twice') && new Set(ring).size === ring.length, 'cmdId ring: ' + ring.length);
+  assert.deepEqual(JSON.parse(await pc.evaluate(() => localStorage.getItem('aiu_remote_cmd_ring_v1'))), ring);
+  ok('remote: phone toggles and lyric offset (-2s / +2s / 0s) run on the PC; a repeated cmdId runs once');
+
+  // ---- traffic discipline: the PC checks every 2.5 s and writes its mirror only on a change, never faster than 1.5 s
+  await until('every command to be acknowledged', async () => ![...R.kv.m.keys()].some((k) => k.startsWith('rcmd:')));
+  // A new command marker is confirmed on its second sighting (one more listing), so let two checks go by first.
+  await sleep(6000);
+  const idleFrom = Date.now(), putsBefore = R.ops.put, listsBefore = R.ops.list;
+  await sleep(8000);
+  const idle = rCalls.filter((c) => c.at >= idleFrom);
+  const pcInbox = idle.filter((c) => c.who === 'pc' && c.path === '/inbox');
+  assert.ok(pcInbox.length >= 2 && pcInbox.length <= 5, 'the PC master checks the Worker every 2.5 s: ' + pcInbox.length + ' checks in 8 s');
+  assert.ok(pcInbox.every((c) => c.key && /rcmdSince=\d+/.test(c.search)), JSON.stringify(pcInbox));
+  assert.equal(idle.filter((c) => c.path === '/remote/state' && c.method === 'POST').length, 0, 'no mirror write while nothing changes (a song is playing)');
+  assert.equal(R.ops.put, putsBefore, '0 KV writes in 8 idle seconds');
+  assert.equal(R.ops.list, listsBefore, '0 KV listings in 8 idle seconds');
+  const phonePollsIdle = idle.filter((c) => c.who === 'phone');
+  assert.ok(phonePollsIdle.length >= 3 && phonePollsIdle.length <= 5 && phonePollsIdle.every((c) => c.method === 'GET' && c.path === '/remote/state' && /^\?since=\d+$/.test(c.search)), 'the phone reads the mirror every 2 s: ' + JSON.stringify(phonePollsIdle.map((c) => c.search)));
+  const posts = callsOf('pc', '/remote/state', 'POST');
+  const sends = await pc.evaluate(() => window.__remoteStateSends);
+  const gaps = sends.slice(1).map((t, i) => t - sends[i]);
+  assert.equal(sends.length, posts.length, 'every mirror write the deck started reached the Worker');
+  assert.ok(posts.length >= 8 && posts.every((c) => c.status === 200), 'mirror writes: ' + posts.length);
+  assert.ok(Math.min(...gaps) >= 1500, 'mirror writes are at least 1.5 s apart: min gap ' + Math.min(...gaps) + ' ms');
+  ok('remote: PC polls every 2.5 s, 0 writes while idle, mirror writes >= 1.5 s apart; phone polls every 2 s');
+
+  // ---- the phone only ever talks to the Worker's two remote routes; it stores and plays nothing
+  assert.deepEqual(await zeroAudio(), QUIET, 'phone is still silent after every tap');
+  const phoneWorker = callsOf('phone');
+  assert.ok(phoneWorker.every((c) => c.key && ((c.method === 'GET' && c.path === '/remote/state') || (c.method === 'POST' && c.path === '/remote/cmd'))), 'phone Worker calls: ' + JSON.stringify([...new Set(phoneWorker.map((c) => c.method + ' ' + c.path))]));
+  assert.ok(phoneWorker.filter((c) => c.path === '/remote/cmd').length >= 15 && phoneWorker.filter((c) => c.path === '/remote/cmd').every((c) => c.status === 200));
+  assert.equal(callsOf('phone', '/queue').length, 0, 'the phone never reads or writes /queue');
+  const offOrigin = phoneRequests.filter((r) => r.host !== '127.0.0.1' && !r.host.endsWith('workers.dev'));
+  assert.deepEqual(offOrigin, [], 'the phone asked no provider (Suno, YouTube, images) for anything');
+  assert.equal(phoneRequests.filter((r) => r.type === 'media').length, 0, 'the phone loaded no media');
+  await phone.setViewportSize({ width: 412, height: 915 });
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow on the phone');
+  const small = await phone.locator('#remoteApp button:visible').evaluateAll((els) => els.filter((b) => b.getBoundingClientRect().height < 44).length);
+  assert.equal(small, 0, 'every remote button is at least 44px tall');
+  await phone.screenshot({ path: join(SHOTS, 'v6-remote-412x915.png'), fullPage: true });
+  ok('remote: phone made 0 provider requests, 0 /queue calls, 0 deck-state writes; fits 412x915');
+
+  // ---- a phone reload, a hidden phone and a closed phone are all invisible to the PC
+  const glitch = () => pc.evaluate(() => {
+    const s = window.__aiuDeck.getState(), p = window.__aiuDeck.player;
+    return { np: s.nowPlaying && s.nowPlaying.id, startedAt: s.nowPlaying && s.nowPlaying.startedAt, mode: p.mode, trackId: p.trackId, src: document.querySelector('#sunoEmbedFrame').getAttribute('src'), queued: s.tracks.filter((t) => t.status === 'queued').map((t) => t.id).join(), live: window.__aiuDeck.remote.master().live, status: p.lastTransportError || null };
+  });
+  const steady = await glitch();
+  assert.deepEqual([steady.mode, steady.live, steady.status], ['embed', true, null]);
+  let frameLoads = 0;
+  await pc.exposeFunction('__remoteTestFrameLoad', () => { frameLoads += 1; });
+  await pc.evaluate(() => document.querySelector('#sunoEmbedFrame').addEventListener('load', () => window.__remoteTestFrameLoad()));
+  const writesBefore = R.ops.put;
+  await phone.reload();
+  await phone.waitForFunction(() => !!window.__aiuDeck.remote.view().state);
+  assert.match(await phone.locator('#remoteNowTitle').textContent(), /2222/, 'a reloaded phone picks the mirror up again');
+  assert.deepEqual(await zeroAudio(), QUIET);
+  // Hidden: polling stops. Visible again: it resumes at once.
+  await phone.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(600);
+  const hiddenFrom = callsOf('phone').length;
+  await sleep(4500);
+  assert.equal(callsOf('phone').length, hiddenFrom, 'a hidden phone does not poll');
+  await phone.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
+  await until('a visible phone to poll again', async () => callsOf('phone').length > hiddenFrom, 3000);
+  await phoneCtx.close();
+  await sleep(5500);
+  assert.deepEqual(await glitch(), steady, 'PC playback, queue and connection are exactly as they were');
+  assert.equal(frameLoads, 0, 'the PC\'s playing embed was never reloaded');
+  assert.equal(R.ops.put, writesBefore, 'the phone coming and going wrote nothing');
+  assert.deepEqual(rErrors, [], 'no page errors on the PC or the phone');
+  await pc.setViewportSize({ width: 1280, height: 720 });
+  assert.ok(await pc.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow on the PC at 1280x720');
+  await pcCtx.close();
+  ok('remote: phone reload / hide / close = 0 PC glitch (same song, same embed, 0 reloads, 0 writes), 0 page errors');
+}

@@ -201,6 +201,20 @@ bash tests/run-browser-verify.sh          # VERIFY_TIMEOUT_S=240 on a slow machi
 
 Last run of the v6.0 branch: 68 Node tests, 14 visualizer checks, 190 Chrome checks, 14 broadcast groups and 9 catcher groups pass. No live Worker, Suno, YouTube or Discord traffic was used, so three things are unconfirmed until a real rehearsal: that Suno's song pages and playlist API still have the shape the Worker reads (lyrics or playlist tracks come back empty if not), that Cloudflare's edge cache is active for `GET /queue` after deploy (look for `Cf-Cache-Status: HIT`), and that Discord's page still uses the message markup the extension reads. Headless checks also do not certify GPU performance, audio routing or live provider playback.
 
+## Mobile remote (Worker 3.7.0)
+
+The PC deck stays the master: it is the only tab that plays audio and the only one that saves or publishes the queue. A phone can control it through the Worker.
+
+- **On the phone:** open the deck with `?remote=1` (or open it normally and use Share → **Remote Mode**, two taps), then enter the same Worker host key. The page shows `REMOTE | PC MASTER` and nothing else from the deck.
+- **Strict zero audio on the phone:** no Suno or YouTube frame, no audio element, no Web Audio. It never writes the deck's saved state or the Party Playlist and never posts to `/queue`. It keeps only its pairing (Worker address and host key).
+- **What it mirrors:** Now Playing with a clock that ticks on the phone, Up Next, the queue, the Bot Inbox (Discord captures that exist only on the PC included), the toggles and the lyric offset. It reads `GET /remote/state?since=` every 2 seconds while the page is visible.
+- **What it can do:** Play next, Pause / Resume, Stop, Play now, Up next, move, remove, add links, approve / play next / reject an inbox row, flip a toggle, and nudge the lyric offset by -2s / +2s or back to 0s. Each tap is one `POST /remote/cmd`.
+- **On the PC:** while connected, the deck checks `GET /inbox?since=&rcmdSince=` every 2.5 seconds, runs each command once (the last 200 command ids are remembered across reloads), acknowledges it, and saves its mirror with `POST /remote/state` only when something changed, at most once per 1.5 seconds. A playing song on its own causes no writes.
+- **Every `/remote/*` route needs `X-AIU-Host-Key`** (401 otherwise). Nothing from the remote bus appears in `GET /queue` or `/playlist`.
+- **Needs Worker 3.7.0 deployed.** Against an older Worker the deck keeps working as before and the phone says the Worker has no remote bus yet.
+
+Checked by `tools/worker-remote.test.mjs` and the two-window remote section of `tests/verify-broadcast-v6.cjs` (PC at 1280x720, phone at 412x915). `AIU_REMOTE_ONLY=1` runs that section alone.
+
 ## Hotfix v6.1.2: Suno playlist sync guards
 
 What went wrong: a Host Deck tab still running an old cached build sent about 200 old Played rows (unpublished works in progress included) to the Suno Bridge, and a double-click made two playlists with 400 tracks. The bridge extension lives in [`tools/suno-playlist-bridge`](tools/suno-playlist-bridge/README.md); the fixes span the deck, the bridge and the service worker.

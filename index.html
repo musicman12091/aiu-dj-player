@@ -873,7 +873,7 @@
 
   <aside id="v6Side" class="v6-stack">
 <section class="v6-panel v6-stack"><div class="eyebrow">Stage editorial</div><h2>Live metadata &amp; lyrics</h2><div class="v6-grid"><label>Title<input id="v6Title"></label><label>Artist / handle<input id="v6Artist"></label></div><label>Cover art HTTPS URL<input id="v6Cover" type="url"></label><label>Lyrics (empty = Instrumental)<textarea id="v6Lyrics" rows="6"></textarea></label><div class="v6-grid"><label>Scroll pace, px/s<input id="v6Pace" type="number" min="0" max="100" value="5"></label><label>Timing offset, seconds<input id="v6Offset" type="number" min="-600" max="600" value="0"></label></div><label><input type="checkbox" id="v6AutoPace" checked style="width:auto"> Auto-fit lyrics to track length</label><p class="eyebrow">Auto-fit spreads the lyrics over the track and holds on [Intro] / [Solo] / [Outro] sections; untick it to scroll at the manual pace. Suno clock is estimated; adjust offset while live. Native/YouTube use reported time.</p><details id="v6AiLyricsBox"><summary>AI lyric sync (OpenRouter)</summary><div class="v6-stack"><label>OpenRouter API key<input id="v6OpenRouterKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-..."></label><label>Model<input id="v6OpenRouterModel" value="google/gemini-2.5-flash" autocomplete="off" spellcheck="false"></label><label><input type="checkbox" id="v6AutoAiCue" checked style="width:auto"> Sync automatically when a track is cued or played</label><button type="button" id="v6RunAiCue" class="broadcast-button">Sync lyrics with AI</button><p id="v6AiCueStatus" role="status">Key stays in this browser; lyrics (and a local file's audio) go to openrouter.ai only.</p></div></details><button type="button" id="v6Apply" class="broadcast-button primary">Apply to stage</button></section>
-<section class="v6-panel v6-stack"><div class="eyebrow">Listener distribution</div><h2>Share Live Playlist</h2><label>Worker host key<input id="v6Key" type="password" autocomplete="off"></label><p class="eyebrow">Connect publishes this deck's current set to the existing public Worker queue.</p><button id="v6Connect" type="button" class="broadcast-button primary">Connect &amp; publish</button><p id="v6LiveStatus" role="status">Local only · not publishing</p><div class="v6-actions"><button type="button" id="v6CopyLink" class="broadcast-button">Copy Live Playlist Link</button><button type="button" id="v6CopyUrls" class="broadcast-button">Copy All Suno URLs</button><button type="button" id="v6OpenPlaylist" class="broadcast-button">Open playlist</button></div></section>
+<section class="v6-panel v6-stack"><div class="eyebrow">Listener distribution</div><h2>Share Live Playlist</h2><label>Worker host key<input id="v6Key" type="password" autocomplete="off"></label><p class="eyebrow">Connect publishes this deck's current set to the existing public Worker queue.</p><button id="v6Connect" type="button" class="broadcast-button primary">Connect &amp; publish</button><p id="v6LiveStatus" role="status">Local only · not publishing</p><div class="v6-actions"><button type="button" id="v6CopyLink" class="broadcast-button">Copy Live Playlist Link</button><button type="button" id="v6CopyUrls" class="broadcast-button">Copy All Suno URLs</button><button type="button" id="v6OpenPlaylist" class="broadcast-button">Open playlist</button></div><p class="eyebrow">Phone remote: open this deck on your phone with the same host key, then switch that tab to Remote Mode. It plays no audio and controls this PC.</p><button type="button" id="btnRemoteMode" class="broadcast-button">Remote Mode (this device)</button></section>
 <section class="v6-panel v6-stack"><div class="eyebrow">Submissions</div><h2>Bot Inbox</h2><label><input type="checkbox" id="v6AutoApprove" style="width:auto"> Auto-Approve</label><button type="button" id="v6RefreshInbox" class="broadcast-button">Refresh Inbox</button><p id="v6InboxStatus" role="status">Connect Worker to receive submissions</p><div id="v6InboxList"></div></section></aside>
 </main>
 
@@ -887,6 +887,61 @@
         <button id="btnResetConfirm" type="button" class="theme-btn theme-btn-primary">Yes, reset</button>
       </div>
     </div>
+  </div>
+
+  <!-- Phone remote (?remote=1): zero audio. Mirrors the PC master deck and sends taps through the Worker. -->
+  <div id="remoteApp" class="remote-app" hidden>
+    <header class="remote-bar">
+      <strong id="remoteBadge">REMOTE | PC MASTER</strong>
+      <a id="remoteExit" href="./">Exit</a>
+      <p id="remoteStatus" role="status" aria-live="polite">Starting…</p>
+    </header>
+    <form id="remoteKeyForm" class="remote-card" hidden>
+      <label for="remoteKey">Worker host key</label>
+      <input id="remoteKey" type="password" autocomplete="off" spellcheck="false">
+      <button type="submit" class="primary">Pair remote</button>
+    </form>
+    <section class="remote-card" aria-labelledby="remoteNowLabel">
+      <div class="remote-eyebrow" id="remoteNowLabel">Now playing</div>
+      <h2 id="remoteNowTitle">Nothing playing</h2>
+      <p id="remoteNowArtist"></p>
+      <p id="remoteClock" class="remote-clock">0:00</p>
+      <div class="remote-actions">
+        <button type="button" data-remote-transport="pause_resume">Pause / Resume</button>
+        <button type="button" data-remote-transport="next" class="primary">Play next</button>
+        <button type="button" data-remote-transport="stop">Stop</button>
+      </div>
+    </section>
+    <section class="remote-card" aria-labelledby="remoteNextLabel">
+      <div class="remote-eyebrow" id="remoteNextLabel">Up next</div>
+      <p id="remoteUpNext">Nothing cued</p>
+    </section>
+    <section class="remote-card" aria-labelledby="remoteQueueLabel">
+      <div class="remote-eyebrow" id="remoteQueueLabel">Queue <span id="remoteQueueCount">0</span></div>
+      <div id="remoteQueue"></div>
+      <form id="remoteAddForm">
+        <label for="remoteAddText">Add tracks</label>
+        <textarea id="remoteAddText" rows="2" placeholder="Paste Suno or YouTube links, or Title - @Artist"></textarea>
+        <button type="submit">Add to queue</button>
+      </form>
+    </section>
+    <section class="remote-card" aria-labelledby="remoteInboxLabel">
+      <div class="remote-eyebrow" id="remoteInboxLabel">Inbox <span id="remoteInboxCount">0</span></div>
+      <div id="remoteInbox"></div>
+    </section>
+    <section class="remote-card" aria-labelledby="remoteTogglesLabel">
+      <div class="remote-eyebrow" id="remoteTogglesLabel">Toggles</div>
+      <div id="remoteToggles" class="remote-actions"></div>
+      <p id="remoteTossed">Tossed: 0</p>
+    </section>
+    <section class="remote-card" aria-labelledby="remoteOffsetLabel">
+      <div class="remote-eyebrow" id="remoteOffsetLabel">Lyric offset <span id="remoteOffset">0s</span></div>
+      <div class="remote-actions">
+        <button type="button" data-remote-offset="-2">−2s</button>
+        <button type="button" data-remote-offset="0">0s</button>
+        <button type="button" data-remote-offset="2">+2s</button>
+      </div>
+    </section>
   </div>
 
   <!-- Toast banner (v5.0) -->
@@ -909,6 +964,14 @@
       const SUNO_BRIDGE_SCHEMA = 15;
       document.documentElement.dataset.partyPlaylistVersion = 'v15';
       const rehearsal = window.AiuBroadcast.rehearsal;
+      // ?remote=1: this tab is a phone remote for the PC master deck. Strict zero audio: its player
+      // elements are taken out before anything can load in them, it never starts Web Audio, never
+      // writes the deck's saved state and never publishes the queue. It mirrors the PC and sends taps.
+      const remoteMode = !rehearsal && new URLSearchParams(location.search).get('remote') === '1';
+      if (remoteMode) {
+        document.documentElement.classList.add('remote-mode');
+        document.querySelectorAll('iframe, audio, video').forEach(function (el) { el.remove(); });
+      }
       // Rehearsal is disposable. Only its separate stage snapshot crosses windows.
       const Slots = window.AiuSlots;
       if (!Slots) throw new Error('deck-slots.js failed to load');
@@ -1101,6 +1164,9 @@
 
       function lsSet(k, v) {
         if (rehearsal && k !== window.AiuBroadcast.KEY) return;
+        // A phone remote keeps only its pairing (Worker address + host key). The deck's saved state,
+        // the Party Playlist and every other setting on this device are left untouched.
+        if (remoteMode && k !== SETTINGS.hostKey && k !== SETTINGS.worker) return;
         try {
           if (v === null || v === undefined) localStorage.removeItem(k);
           else localStorage.setItem(k, v);
@@ -2495,6 +2561,7 @@
       // permission and Suno's own implementation still decide whether it starts;
       // an iframe URL/load event is not playback confirmation.
       function noteUserGesture() {
+        if (remoteMode) return;
         playbackUnlocked = true;
         try {
           const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -2515,7 +2582,7 @@
       // Near-zero Web Audio keep-alive (GainNode 0.00001 -> destination) started on first Play
       // gesture and stopped on Stop/Reset so Chrome does not throttle timers while occluded.
       function startKeepAliveAudio() {
-        if (!playbackUnlocked) return false;
+        if (remoteMode || !playbackUnlocked) return false;
         try {
           const Ctx = window.AudioContext || window.webkitAudioContext;
           if (!Ctx) return false;
@@ -5539,7 +5606,7 @@
       // v6 broadcast extensions: single authoritative host; stage is display-only.
       const B = window.AiuBroadcast;
       const stageChannel = B.channel();
-      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:5, offset:0, autoPace:true, autoAiCue:true, cueMemo:null, aiCache:null, aiTried:new Set(), aiBusy:new Set()};
+      const v6 = {ready:false, hostId:'h_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8), live:false, connecting:false, inbox:[], captures:[], lyricsEdited:false, lyricsShown:'', inboxSynced:false, inboxMarker:0, inboxPolls:0, busy:false, draining:false, tossUnconfirmed:new Map(), publishTimer:null, publishing:null, lastPublished:'', pending:false, ytTime:0, ytTimeAt:0, lyricTrack:'', pace:5, offset:0, autoPace:true, autoAiCue:true, cueMemo:null, aiCache:null, aiTried:new Set(), aiBusy:new Set(), rcmdMarker:0, rcmdSeen:0, remoteTicks:0, remotePolling:false, remoteRing:[], remoteQueue:[], remoteRunning:false, remoteSig:'', remoteAnchor:0, remoteSentAt:0, remoteTimer:null, remotePosting:false, remoteHoldUntil:0, remoteFails:0, remoteRan:0};
       const $v6 = id => document.getElementById(id);
       function v6Clock() {
         if (!state.nowPlaying || !player.mode || player.embedEnded) return {seconds:0,running:false,idle:!player.mode,ended:!!player.embedEnded};
@@ -5572,6 +5639,7 @@
         lsSet(B.KEY,JSON.stringify(s));
         v6MaybeAutoAiCue(row);
         v6MaybeAutoAiCue(state.preCue && findTrack(state.preCue.id));
+        v6RemoteSync();
       }
 
       // ---------- Lyric sync (duration-fit cues + optional OpenRouter timing) ----------
@@ -5779,7 +5847,7 @@
       }
       function v6QueueBody(){return B.workerPayload(state)}
       async function v6Publish() {
-        if(rehearsal || !v6.live) return false;
+        if(rehearsal || remoteMode || !v6.live) return false;
         if(v6.publishing) {v6.pending=true;return v6.publishing.then(()=>v6Publish());}
         const body=v6QueueBody(), sig=JSON.stringify(body);
         if(sig===v6.lastPublished)return true;
@@ -5832,6 +5900,7 @@
           card.append(actions);
           target.append(card);
         }
+        v6RemoteSync();
       }
 
       // One Suno or YouTube link -> a queued row, the same way the paste box builds it.
@@ -6033,15 +6102,18 @@
 
       // Inbox polls pass ?since=<marker>, so the Worker skips its KV listing when nothing new has
       // arrived. Every 15th poll (about five minutes) and the Refresh button do a full check.
-      async function v6PollInbox(full) {
+      // `pre` is an answer the 2.5-second remote check already fetched (it found new mail): it is
+      // judged here exactly like the deck's own. Every request also asks for the phone remote's commands.
+      async function v6PollInbox(full, pre) {
         if (!v6.live || v6.busy) return;
         v6.busy = true;
         try {
-          v6.inboxPolls += 1;
+          if (!pre) v6.inboxPolls += 1;
           const quick = full !== true && v6.inboxSynced && v6.inboxPolls % 15 !== 0;
-          const d = await B.request(workerBase(), '/inbox' + (quick ? '?since=' + v6.inboxMarker : ''), hostKey());
+          const d = pre || await B.request(workerBase(), '/inbox?' + (quick ? 'since=' + v6.inboxMarker + '&' : '') + 'rcmdSince=' + v6.rcmdMarker, hostKey());
           // Disconnected while the answer was on its way: judge nothing and write nothing to the Worker.
           if (!v6.live) return;
+          if (!pre) v6RemoteTake(d);
           // Take-backs first: a guest who takes a waiting song back and sends another one before this poll
           // must have the old row gone before the new request is judged, or it would be tossed as their second.
           const withdrawn = d.withdrawn || [], done = [];
@@ -6243,8 +6315,489 @@
         card.append(fields);
       }
 
+      // ---------- Mobile remote, PC master side ----------
+      // This deck stays the only player and the only writer of the queue. While it is publishing it
+      // also (1) checks the Worker every 2.5 s for taps from a phone remote and runs each one once
+      // through the deck's own actions, and (2) saves a small mirror of itself for the phone: only
+      // when something changed, at most once per 1.5 s, never on a bare clock tick.
+      const REMOTE_RING_KEY = 'aiu_remote_cmd_ring_v1';
+      const REMOTE_RING_MAX = 200;
+      const REMOTE_POLL_MS = 2500;
+      const REMOTE_STATE_GAP_MS = 1500;
+      const REMOTE_STATE_BUDGET = 110000; // bytes; the Worker refuses more than 128 KB
+      const REMOTE_TOGGLES = {
+        autoNext: [function () { return autoAdvance; }, 'btnAutoToggle', 'Auto-Next'],
+        stageVideo: [function () { return stageVideo; }, 'btnStageVideoToggle', 'Stage Video'],
+        onePerUser: [function () { return onePerUser; }, 'btnOnePerUser', '1-Track Limit'],
+        blockRepeats: [function () { return blockRepeats; }, 'btnBlockRepeats', 'Block Repeats'],
+        autoApprove: [function () { return !!$v6('v6AutoApprove').checked; }, 'v6AutoApprove', 'Auto-Approve'],
+        autoPlaylistPlayed: [function () { return autoPlaylistPlayed; }, 'btnAutoPlaylistPlayed', 'Auto-Add Played']
+      };
+      function v6RemoteRow(t) {
+        const p = B.project(t);
+        if (!p) return null;
+        p.trackType = trackTypeOf(t);
+        if (t.submittedBy) p.submittedBy = shortText(t.submittedBy, MAX_NAME);
+        return p;
+      }
+      // What the phone shows. No lyrics, notes, keys or file paths: titles, lengths and switches only.
+      function v6RemoteState() {
+        const c = v6Clock();
+        const clock = { seconds: Math.round((Number(c.seconds) || 0) * 10) / 10, running: !!c.running, idle: !!c.idle, ended: !!c.ended, estimated: !!c.estimated, mode: player.mode || '' };
+        const toggles = {};
+        Object.keys(REMOTE_TOGGLES).forEach(function (name) { toggles[name] = !!REMOTE_TOGGLES[name][0](); });
+        const np = state.nowPlaying ? v6RemoteRow(Object.assign({}, findTrack(state.nowPlaying.id) || {}, state.nowPlaying)) : null;
+        const body = {
+          masterHostId: v6.hostId,
+          nowPlaying: np,
+          preCue: state.preCue ? v6RemoteRow(findTrack(state.preCue.id) || state.preCue) : null,
+          clock: clock,
+          tracks: B.queue(state).slice(0, 200).map(v6RemoteRow).filter(Boolean),
+          inbox: v6InboxItems().slice(0, 100).map(function (x) {
+            return { id: String(x.id || ''), songUuid: String(x.songUuid || ''), title: String(x.title || 'Untitled').slice(0, 200), artist: x.artist ? String(x.artist).slice(0, 200) : null, submittedBy: shortText(x.submittedBy || 'Guest', MAX_NAME), blurb: x.blurb ? shortText(x.blurb, MAX_BLURB) : null, local: !!x.local };
+          }),
+          toggles: toggles,
+          hygieneTossed: hygieneTossed,
+          lyricOffset: Math.max(-600, Math.min(600, Number(v6.offset) || 0))
+        };
+        const size = function () { return new TextEncoder().encode(JSON.stringify(body)).length; };
+        while (body.tracks.length > 5 && size() > REMOTE_STATE_BUDGET) body.tracks.length = Math.floor(body.tracks.length * 0.8);
+        // The clock position is left out of the comparison: a running song must not count as a change.
+        const sig = JSON.stringify(Object.assign({}, body, { clock: Object.assign({}, clock, { seconds: 0 }) }));
+        const anchor = clock.running ? Date.now() / 1000 - clock.seconds : clock.seconds;
+        return { body: body, sig: sig, anchor: anchor };
+      }
+      function v6RemoteSync() {
+        if (rehearsal || remoteMode || !v6.ready || !v6.live || v6.connecting || v6.remotePosting) return;
+        const now = Date.now();
+        if (now < v6.remoteHoldUntil) return;
+        const wait = REMOTE_STATE_GAP_MS - (now - v6.remoteSentAt);
+        if (wait > 0) {
+          if (!v6.remoteTimer) v6.remoteTimer = setTimeout(function () { v6.remoteTimer = null; v6RemoteSync(); }, wait + 20);
+          return;
+        }
+        const built = v6RemoteState();
+        // Same content: only a jump of the playback position (seek, pause, resume) is worth a write,
+        // and no more often than every 10 seconds.
+        if (built.sig === v6.remoteSig && (Math.abs(built.anchor - v6.remoteAnchor) <= 2 || now - v6.remoteSentAt < 10000)) return;
+        v6.remotePosting = true;
+        v6.remoteSentAt = now;
+        B.request(workerBase(), '/remote/state', hostKey(), built.body).then(function () {
+          v6.remoteSig = built.sig;
+          v6.remoteAnchor = built.anchor;
+          v6.remoteFails = 0;
+        }).catch(function (err) {
+          // A Worker without the remote bus (older than 3.7.0) is asked again much later; anything else backs off briefly.
+          v6.remoteFails += 1;
+          v6.remoteHoldUntil = Date.now() + (err && err.message === 'not_found' ? 10 * 60000 : Math.min(60000, 5000 * v6.remoteFails));
+        }).then(function () {
+          v6.remotePosting = false;
+        });
+      }
+      function v6RemoteLoadRing() {
+        try {
+          const list = JSON.parse(lsGet(REMOTE_RING_KEY) || '[]');
+          v6.remoteRing = (Array.isArray(list) ? list : []).filter(function (x) { return typeof x === 'string'; }).slice(-REMOTE_RING_MAX);
+        } catch (err) {
+          v6.remoteRing = [];
+        }
+      }
+      // Commands from one answer. Each cmdId runs once (a ring of the last 200, kept across reloads);
+      // one seen before is only acknowledged again.
+      function v6RemoteTake(d) {
+        if (!d || !Array.isArray(d.remoteCmds)) return;
+        const again = [];
+        let fresh = 0;
+        for (const c of d.remoteCmds) {
+          if (!c || typeof c.id !== 'string' || typeof c.cmdId !== 'string' || typeof c.action !== 'string') continue;
+          if (v6.remoteRing.indexOf(c.cmdId) !== -1) {
+            if (!v6.remoteQueue.some(function (q) { return q.id === c.id; })) again.push(c.id);
+            continue;
+          }
+          v6.remoteRing.push(c.cmdId);
+          v6.remoteQueue.push(c);
+          fresh += 1;
+        }
+        if (fresh) {
+          while (v6.remoteRing.length > REMOTE_RING_MAX) v6.remoteRing.shift();
+          lsSet(REMOTE_RING_KEY, JSON.stringify(v6.remoteRing));
+        }
+        // A new marker is only trusted on its second sighting, so a command the Worker's listing had
+        // not caught up with yet is still picked up by the next check.
+        const mark = Number(d.remoteCmdMarker) || 0;
+        if (mark > v6.rcmdMarker) {
+          if (mark === v6.rcmdSeen) v6.rcmdMarker = mark;
+          else v6.rcmdSeen = mark;
+        }
+        if (again.length) v6RemoteAck(again);
+        if (v6.remoteQueue.length) v6RemoteDrain();
+      }
+      function v6RemoteAck(ids) {
+        if (!ids.length || !v6.live) return Promise.resolve();
+        return B.request(workerBase(), '/inbox/ack', hostKey(), { ids: [], withdrawn: [], remoteIds: ids }).catch(function () {
+          // Left for the Worker to expire after 5 minutes; the ring keeps it from running twice.
+        });
+      }
+      function v6Until(test, ms) {
+        return new Promise(function (resolve) {
+          const end = Date.now() + ms;
+          (function check() {
+            if (test() || Date.now() > end) resolve(!!test());
+            else setTimeout(check, 100);
+          })();
+        });
+      }
+      // Pasted links from the phone go through the same Add box handler as the host's own paste;
+      // whatever the host was typing on the PC is put back afterwards.
+      async function v6RemoteAdd(text) {
+        const input = $v6('inputSunoUrl'), note = $v6('inputArtistName');
+        const kept = [input.value, note.value];
+        input.value = text;
+        note.value = '';
+        try {
+          await v6Ingest();
+        } finally {
+          input.value = kept[0];
+          note.value = kept[1];
+        }
+      }
+      async function v6RemoteRun(cmd) {
+        const p = cmd.payload && typeof cmd.payload === 'object' ? cmd.payload : {};
+        const idle = function () { return !transportBusy; };
+        const queuedRow = function () {
+          const t = findTrack(String(p.id || ''));
+          if (!t || t.status !== 'queued') throw Error('that track is no longer in the queue');
+          return t;
+        };
+        switch (cmd.action) {
+          case 'transport':
+            if (p.op === 'stop') { v6Stop(); return 'Stop'; }
+            if (p.op === 'pause_resume') { togglePauseResume(); return 'Pause / Resume'; }
+            if (p.op === 'next') {
+              await v6Until(idle, 10000);
+              runTransport(function () { return advanceToNextQueued({ fromGesture: true }); });
+              await v6Until(idle, 10000);
+              return 'Play next';
+            }
+            break;
+          case 'play_now': {
+            const t = queuedRow();
+            await v6Until(idle, 10000);
+            handleQueueAction('play-now', t.id);
+            await v6Until(idle, 10000);
+            return 'Play now: ' + t.title;
+          }
+          case 'swap_up_next': { const t = queuedRow(); handleQueueAction('swap-up-next', t.id); return 'Up next: ' + t.title; }
+          case 'move_track': { const t = queuedRow(); handleQueueAction(p.dir === 'up' ? 'move-up' : 'move-down', t.id); return 'Moved: ' + t.title; }
+          case 'remove_track': { const t = queuedRow(); handleQueueAction('remove', t.id); return 'Removed: ' + t.title; }
+          case 'add_links':
+            if (typeof p.text !== 'string' || !p.text.trim()) break;
+            await v6RemoteAdd(p.text.slice(0, 4000));
+            return 'Added links';
+          case 'inbox_action': {
+            if (['approve', 'next', 'reject'].indexOf(p.action) === -1) break;
+            await v6Until(function () { return !v6.busy; }, 15000);
+            const item = v6InboxItems().find(function (x) { return x.id === p.id; });
+            if (!item) throw Error('that request is no longer in the inbox');
+            await v6InboxAction(item, p.action);
+            return 'Inbox ' + p.action + ': ' + (item.title || 'Untitled');
+          }
+          case 'toggle_setting': {
+            const spec = REMOTE_TOGGLES[p.name];
+            if (!spec || typeof p.value !== 'boolean') break;
+            if (spec[0]() !== p.value) $v6(spec[1]).click();
+            return spec[2] + (p.value ? ' ON' : ' OFF');
+          }
+          case 'lyric_offset': {
+            const next = typeof p.value === 'number' ? p.value : v6.offset + (Number(p.delta) || 0);
+            v6.offset = Math.max(-600, Math.min(600, Math.round(next * 10) / 10));
+            $v6('v6Offset').value = String(v6.offset);
+            v6Broadcast();
+            return 'Lyric offset ' + v6.offset + 's';
+          }
+        }
+        throw Error('unknown remote command');
+      }
+      async function v6RemoteDrain() {
+        if (v6.remoteRunning) return;
+        v6.remoteRunning = true;
+        const done = [];
+        try {
+          while (v6.remoteQueue.length) {
+            const cmd = v6.remoteQueue.shift();
+            try {
+              const label = await v6RemoteRun(cmd);
+              setStatus('Remote: ' + label, 'info');
+            } catch (err) {
+              setStatus('Remote tap not applied: ' + String(err && err.message || err).slice(0, 120), 'warn');
+            }
+            v6.remoteRan += 1;
+            done.push(cmd.id);
+          }
+        } finally {
+          v6.remoteRunning = false;
+          await v6RemoteAck(done);
+          v6RemoteSync();
+        }
+      }
+      // Every 2.5 s while publishing. Seven of eight checks are a skipped inbox read that only asks for
+      // remote commands (and hands new mail to the inbox check); the eighth is the deck's own
+      // 20-second inbox check, unchanged.
+      async function v6RemoteTick() {
+        if (rehearsal || remoteMode || !v6.ready || !v6.live || v6.connecting) return;
+        v6.remoteTicks += 1;
+        v6RemoteSync();
+        if (v6.remoteTicks % 8 === 0) {
+          if (!v6.busy) v6PollInbox();
+          return;
+        }
+        if (v6.remotePolling) return;
+        v6.remotePolling = true;
+        try {
+          // An inbox that is out of step with the Worker is left to the full check: ask for commands only.
+          const since = v6.inboxSynced ? v6.inboxMarker : 9000000000000000;
+          const d = await B.request(workerBase(), '/inbox?since=' + since + '&rcmdSince=' + v6.rcmdMarker, hostKey());
+          if (!v6.live) return;
+          v6RemoteTake(d);
+          if (!d.skipped && v6.inboxSynced && !v6.busy) await v6PollInbox(false, d);
+        } catch (err) {
+          // The next check asks again.
+        } finally {
+          v6.remotePolling = false;
+        }
+      }
+
+      // ---------- Mobile remote, phone side (?remote=1) ----------
+      // Strict zero audio. Reads the PC master's mirror every 2 s while the page is visible, ticks the
+      // clock locally in between, and sends each tap as one command. Nothing here touches the deck's
+      // saved state, the Party Playlist or the public queue.
+      const remote = { state: null, issuedAt: 0, baseAt: 0, timer: null, polling: false, denied: false, polls: 0, sent: 0, lastError: '', lastOkAt: 0 };
+      const REMOTE_VIEW_POLL_MS = 2000;
+      const $r = function (id) { return document.getElementById(id); };
+      function remoteStatus(msg, tone) {
+        const el = $r('remoteStatus');
+        if (!el) return;
+        el.textContent = msg;
+        el.dataset.tone = tone || 'info';
+      }
+      function remoteButton(label, onTap, cls) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        if (cls) b.className = cls;
+        b.addEventListener('click', onTap);
+        return b;
+      }
+      function remoteLine(tag, text, cls) {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        if (cls) el.className = cls;
+        return el;
+      }
+      function remotePosition() {
+        const s = remote.state;
+        const c = s && s.clock;
+        if (!c || !s.nowPlaying) return null;
+        let sec = Number(c.seconds) || 0;
+        if (c.running) sec += Math.max(0, Date.now() - remote.baseAt) / 1000;
+        const dur = Number(s.nowPlaying.durationSeconds) || 0;
+        if (dur > 0) sec = Math.min(sec, dur);
+        return { sec: sec, dur: dur, running: !!c.running };
+      }
+      function remoteRenderClock() {
+        const el = $r('remoteClock');
+        if (!el) return;
+        const pos = remotePosition();
+        if (!pos) { el.textContent = '0:00'; return; }
+        el.textContent = fmtClock(pos.sec) + (pos.dur > 0 ? ' / ' + fmtClock(pos.dur) : '') + (pos.running ? '' : ' · paused');
+      }
+      function remoteRender() {
+        try {
+          const s = remote.state || { tracks: [], inbox: [], toggles: {}, clock: {} };
+          const np = s.nowPlaying;
+          $r('remoteNowTitle').textContent = np ? np.title || 'Untitled' : 'Nothing playing';
+          $r('remoteNowArtist').textContent = np ? [np.artist, np.submittedBy ? 'requested by ' + np.submittedBy : ''].filter(Boolean).join(' · ') : '';
+          $r('remoteUpNext').textContent = s.preCue ? [s.preCue.title || 'Untitled', s.preCue.artist].filter(Boolean).join(' — ') : 'Nothing cued';
+          remoteRenderClock();
+
+          const tracks = Array.isArray(s.tracks) ? s.tracks : [];
+          $r('remoteQueueCount').textContent = String(tracks.length);
+          const q = $r('remoteQueue');
+          q.replaceChildren();
+          if (!tracks.length) q.append(remoteLine('p', 'Queue is empty', 'remote-empty'));
+          tracks.forEach(function (t, i) {
+            const row = document.createElement('div');
+            row.className = 'remote-row';
+            row.dataset.id = t.id;
+            const cued = s.preCue && s.preCue.id === t.id;
+            row.append(remoteLine('strong', (cued ? 'Up next · ' : (i + 1) + '. ') + (t.title || 'Untitled')), remoteLine('small', [t.artist, t.submittedBy, t.durationSeconds > 0 ? fmtClock(t.durationSeconds) : ''].filter(Boolean).join(' · ')));
+            const acts = document.createElement('div');
+            acts.className = 'remote-actions';
+            acts.append(
+              remoteButton('Play now', function () { remoteSend('play_now', { id: t.id }, 'Play now'); }, 'primary'),
+              remoteButton('Up next', function () { remoteSend('swap_up_next', { id: t.id }, 'Up next'); }),
+              remoteButton('▲', function () { remoteSend('move_track', { id: t.id, dir: 'up' }, 'Move up'); }),
+              remoteButton('▼', function () { remoteSend('move_track', { id: t.id, dir: 'down' }, 'Move down'); }),
+              remoteButton('Remove', function () { remoteSend('remove_track', { id: t.id }, 'Remove'); })
+            );
+            acts.children[0].dataset.act = 'play_now';
+            acts.children[1].dataset.act = 'swap_up_next';
+            acts.children[2].dataset.act = 'move_up';
+            acts.children[3].dataset.act = 'move_down';
+            acts.children[4].dataset.act = 'remove_track';
+            acts.children[2].setAttribute('aria-label', 'Move up');
+            acts.children[3].setAttribute('aria-label', 'Move down');
+            row.append(acts);
+            q.append(row);
+          });
+
+          const inbox = Array.isArray(s.inbox) ? s.inbox : [];
+          $r('remoteInboxCount').textContent = String(inbox.length);
+          const box = $r('remoteInbox');
+          box.replaceChildren();
+          if (!inbox.length) box.append(remoteLine('p', 'No pending submissions', 'remote-empty'));
+          inbox.forEach(function (x) {
+            const row = document.createElement('div');
+            row.className = 'remote-row';
+            row.dataset.id = x.id;
+            row.append(remoteLine('strong', x.title || 'Untitled'), remoteLine('small', [x.artist, x.submittedBy || 'Guest', x.local ? 'Discord · on the PC' : ''].filter(Boolean).join(' · ')));
+            if (x.blurb) row.append(remoteLine('small', '“' + x.blurb + '”'));
+            const acts = document.createElement('div');
+            acts.className = 'remote-actions';
+            [['approve', 'Approve', 'primary'], ['next', 'Play Next', ''], ['reject', 'Reject', '']].forEach(function (a) {
+              const b = remoteButton(a[1], function () { remoteSend('inbox_action', { id: x.id, action: a[0] }, a[1]); }, a[2]);
+              b.dataset.act = a[0];
+              acts.append(b);
+            });
+            row.append(acts);
+            box.append(row);
+          });
+
+          const tg = $r('remoteToggles');
+          tg.replaceChildren();
+          const toggles = s.toggles && typeof s.toggles === 'object' ? s.toggles : {};
+          Object.keys(REMOTE_TOGGLES).forEach(function (name) {
+            if (typeof toggles[name] !== 'boolean') return;
+            const on = toggles[name];
+            const b = remoteButton(REMOTE_TOGGLES[name][2] + ': ' + (on ? 'ON' : 'OFF'), function () { remoteSend('toggle_setting', { name: name, value: !on }, REMOTE_TOGGLES[name][2] + (on ? ' OFF' : ' ON')); });
+            b.dataset.toggle = name;
+            b.setAttribute('aria-pressed', String(on));
+            tg.append(b);
+          });
+          $r('remoteTossed').textContent = 'Tossed: ' + (Number(s.hygieneTossed) || 0);
+          const off = Number(s.lyricOffset) || 0;
+          $r('remoteOffset').textContent = (off > 0 ? '+' : '') + off + 's';
+        } catch (err) {
+          remote.lastError = String(err && err.message || err);
+          remoteStatus('Display error — reload the remote', 'error');
+        }
+      }
+      function remoteSchedule() {
+        clearTimeout(remote.timer);
+        if (document.visibilityState === 'visible' && !remote.denied) remote.timer = setTimeout(remotePoll, REMOTE_VIEW_POLL_MS);
+      }
+      async function remotePoll() {
+        clearTimeout(remote.timer);
+        if (remote.polling || document.visibilityState !== 'visible') return;
+        if (!hostKey()) {
+          $r('remoteKeyForm').hidden = false;
+          remoteStatus('Enter the Worker host key to pair this remote', 'warn');
+          return;
+        }
+        remote.polling = true;
+        try {
+          const d = await B.request(workerBase(), '/remote/state?since=' + remote.issuedAt, hostKey());
+          remote.polls += 1;
+          remote.denied = false;
+          remote.lastOkAt = Date.now();
+          $r('remoteKeyForm').hidden = true;
+          if (!d.skipped) {
+            remote.state = d.state && typeof d.state === 'object' ? d.state : null;
+            remote.issuedAt = Number(d.issuedAt) || 0;
+            // When this state was issued, on this phone's own clock.
+            remote.baseAt = Date.now() - Math.max(0, (Number(d.now) || 0) - remote.issuedAt);
+            remoteRender();
+          }
+          remoteStatus(remote.state ? 'Live · mirroring PC master' : 'Waiting for the PC master to connect and publish', remote.state ? 'ok' : 'warn');
+        } catch (err) {
+          const why = String(err && err.message || err);
+          remote.lastError = why;
+          if (why === 'unauthorized' || why === 'host_key_not_configured') {
+            remote.denied = true;
+            $r('remoteKeyForm').hidden = false;
+            remoteStatus('Host key rejected — check it and pair again', 'error');
+          } else {
+            remoteStatus(why === 'not_found' ? 'This Worker has no remote bus yet (needs Worker 3.7.0)' : 'Offline — retrying', 'warn');
+          }
+        } finally {
+          remote.polling = false;
+          remoteSchedule();
+        }
+      }
+      async function remoteSend(action, payload, label) {
+        if (!hostKey()) { remoteStatus('Enter the Worker host key first', 'warn'); return false; }
+        const cmdId = 'rc_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+        remoteStatus('Sending: ' + label + '…', 'info');
+        try {
+          await B.request(workerBase(), '/remote/cmd', hostKey(), { cmdId: cmdId, action: action, payload: payload });
+          remote.sent += 1;
+          remoteStatus('Sent: ' + label, 'ok');
+          return true;
+        } catch (err) {
+          remote.lastError = String(err && err.message || err);
+          remoteStatus('Not sent (' + label + '): ' + remote.lastError.slice(0, 80), 'error');
+          return false;
+        }
+      }
+      function remoteInit() {
+        document.body.classList.add('remote-mode');
+        $r('remoteApp').hidden = false;
+        const exit = new URL(location.href);
+        exit.searchParams.delete('remote');
+        $r('remoteExit').href = exit.pathname + exit.search;
+        $r('remoteKey').value = hostKey();
+        $r('remoteKeyForm').hidden = !!hostKey();
+        $r('remoteKeyForm').addEventListener('submit', function (e) {
+          e.preventDefault();
+          lsSet(SETTINGS.hostKey, $r('remoteKey').value.trim() || null);
+          remote.denied = false;
+          remote.issuedAt = 0;
+          remotePoll();
+        });
+        $r('remoteApp').querySelectorAll('[data-remote-transport]').forEach(function (b) {
+          b.addEventListener('click', function () { remoteSend('transport', { op: b.dataset.remoteTransport }, b.textContent.trim()); });
+        });
+        $r('remoteApp').querySelectorAll('[data-remote-offset]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            const n = Number(b.dataset.remoteOffset);
+            remoteSend('lyric_offset', n === 0 ? { value: 0 } : { delta: n }, 'Lyric offset ' + b.textContent.trim());
+          });
+        });
+        $r('remoteAddForm').addEventListener('submit', async function (e) {
+          e.preventDefault();
+          const text = $r('remoteAddText').value.trim();
+          if (!text) return;
+          if (await remoteSend('add_links', { text: text.slice(0, 4000) }, 'Add to queue')) $r('remoteAddText').value = '';
+        });
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') remotePoll();
+          else clearTimeout(remote.timer);
+        });
+        window.addEventListener('pageshow', function () { remotePoll(); });
+        setInterval(remoteRenderClock, 500);
+        remoteRender();
+        remotePoll();
+      }
+
       function v6SetLive(on, note) {
         v6.live = on;
+        if (on) {
+          // A fresh connection always sends the phone mirror once.
+          v6.remoteSig = '';
+          v6.remoteHoldUntil = 0;
+          v6.remoteFails = 0;
+          v6RemoteSync();
+        }
         if (!on) {
           clearTimeout(v6.publishTimer);
           v6.inbox = [];
@@ -6367,6 +6920,17 @@
           setStatus(ok ? 'Copied ' + urls.length + ' Suno URL(s)' : 'Clipboard unavailable', 'info');
         };
         $v6('v6OpenPlaylist').onclick = () => window.open(v6Link(), '_blank', 'noopener');
+        // Remote Mode turns THIS tab into a zero-audio remote (for a phone). Two taps, so a slip on
+        // the PC master cannot take its player away.
+        $v6('btnRemoteMode').onclick = function () {
+          armOrRun(this, function () {
+            const u = new URL(location.href);
+            u.searchParams.set('remote', '1');
+            location.href = u.pathname + u.search;
+          });
+        };
+        if (rehearsal) $v6('btnRemoteMode').disabled = true;
+        v6RemoteLoadRing();
         $v6('v6Connect').onclick = v6Connect;
         $v6('v6RefreshInbox').onclick = () => v6PollInbox(true);
         // Ticking Auto-Approve takes in the Discord captures that are already waiting.
@@ -6413,7 +6977,7 @@
         setInterval(() => {
           if (!player.lastWorkerTickAt || Date.now() - player.lastWorkerTickAt > 1600) onBackgroundTick();
         }, 1000);
-        setInterval(v6PollInbox, 20000);
+        setInterval(v6RemoteTick, REMOTE_POLL_MS);
         setInterval(() => { if (v6.live) v6Schedule(); }, 30000);
         v6Broadcast();
       }
@@ -6468,6 +7032,8 @@
       window.addEventListener('DOMContentLoaded', function () {
         readFragmentSettings();
         ensureWorkerDefault();
+        // Phone remote: none of the deck boots. No saved state is read or written, no player is wired.
+        if (remoteMode) { remoteInit(); return; }
         loadState();
         saveState({ fromSync: true }); // write back the cleaned-up data right away
         hygieneBooted = true; // every row that is Played right now is history; later ones are "tonight"
@@ -6878,6 +7444,11 @@
             maybeEmbedAdvance();
             return true;
           }
+        },
+        remote: {
+          mode: remoteMode,
+          view: function () { return { state: remote.state, issuedAt: remote.issuedAt, polls: remote.polls, sent: remote.sent, denied: remote.denied, lastError: remote.lastError, position: remotePosition() }; },
+          master: function () { return { live: v6.live, marker: v6.rcmdMarker, ring: v6.remoteRing.slice(), ran: v6.remoteRan, queued: v6.remoteQueue.length, lyricOffset: v6.offset, stateSentAt: v6.remoteSentAt }; }
         },
         version: DECK_VERSION,
         streamEnabled: STREAM_ENABLED,

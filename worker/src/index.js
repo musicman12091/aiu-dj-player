@@ -10,7 +10,13 @@
 // POST /submit  { url, name, pin, blurb }               → guest song request into the inbox
 // POST /unsubmit { name, pin, songUuid, subId }         → guest takes back their own song (until it plays)
 // GET  /inbox[?since=]  (header X-AIU-Host-Key)         → waiting guest requests + take-backs (deck pulls these)
-// POST /inbox/ack { ids, withdrawn } (header X-AIU-Host-Key) → remove requests/take-backs the deck has handled
+// POST /inbox/ack { ids, withdrawn, remoteIds } (header X-AIU-Host-Key) → remove requests/take-backs/remote commands the deck has handled
+// POST /remote/state (header X-AIU-Host-Key)            → 3.7.0: the PC master deck saves what a phone remote mirrors (≤ 128 KB, kept 6 h)
+// GET  /remote/state[?since=<issuedAt>] (header X-AIU-Host-Key) → that state, or { skipped: true } when nothing is newer
+// POST /remote/cmd { cmdId, action, payload } (header X-AIU-Host-Key) → a phone remote's tap, kept 5 minutes for the PC master
+//        GET /inbox?rcmdSince=<marker> hands waiting commands to the PC master as remoteCmds + remoteCmdMarker.
+// POST /remote/ack { ids } (header X-AIU-Host-Key)      → remove remote commands the PC master has run
+//        Every /remote/* route needs the host key: without it the answer is 401 and nothing is read or written.
 // POST /inbox/ingest { items: [{ url, submittedBy, blurb, capturedAt }] } (header X-AIU-Host-Key)
 //        → host-side intake (e.g. the Discord link catcher): Suno + YouTube links straight into the inbox, no cooldown
 // POST /account/reset { name } (header X-AIU-Host-Key)  → forget a guest's PIN so they can pick a new one
@@ -27,7 +33,7 @@
 // UPLOADS_ENABLED ("true" turns on the draft /upload route; default off).
 // TEST_SUNO_ORIGIN / TEST_SUNO_API_ORIGIN / TEST_YT_ORIGIN / TEST_CDN_ORIGINS exist only for local tests; never set them in production.
 
-const VERSION = '3.6.1';
+const VERSION = '3.7.0';
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const UUID_FULL = new RegExp('^' + UUID_SRC + '$');
 const SONG_PATH = new RegExp('/(?:song|embed)/(' + UUID_SRC + ')', 'i');
@@ -69,6 +75,25 @@ const MAX_INGEST_ITEMS = 20;
 const MAX_INGEST_BYTES = 16000;
 const QUEUE_READ_TTL_MS = 10 * 1000; // listeners poll GET /queue; one KV read serves them all for this long
 const QUEUE_CACHE_CONTROL = 'public, max-age=10';
+// 3.7.0 mobile remote. The PC master deck is the only player; a phone only mirrors it and sends taps.
+const REMOTE_STATE_KEY = 'remote:state';
+const REMOTE_STATE_TTL_SECONDS = 6 * 60 * 60;
+const MAX_REMOTE_STATE_BYTES = 128 * 1024;
+const MAX_REMOTE_INBOX = 200;
+const RCMD_PREFIX = 'rcmd:';
+const RCMD_MARK = 'remote:cmd_mark';
+const RCMD_TTL_SECONDS = 300; // a tap the PC master never picked up is dropped after 5 minutes
+const MAX_RCMD_BYTES = 8000;
+const MAX_RCMDS = 50;
+const MAX_REMOTE_TEXT = 4000;
+const REMOTE_ID = /^[A-Za-z0-9_:.-]{1,80}$/;
+const REMOTE_CMD_ID = /^[A-Za-z0-9_-]{6,64}$/;
+const REMOTE_ACTIONS = ['transport', 'play_now', 'swap_up_next', 'move_track', 'remove_track', 'add_links', 'inbox_action', 'toggle_setting', 'lyric_offset'];
+const REMOTE_TRANSPORT = ['next', 'pause_resume', 'stop'];
+const REMOTE_TOGGLES = ['autoNext', 'stageVideo', 'onePerUser', 'blockRepeats', 'autoApprove', 'autoPlaylistPlayed'];
+const REMOTE_INBOX_ACTIONS = ['approve', 'next', 'reject'];
+// Field names that could carry a credential are never stored, whatever the deck sends.
+const REMOTE_SECRET_NAME = /key|token|secret|passw|^pin$|authorization/i;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -94,6 +119,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     try {
+      if (url.pathname === '/remote' || url.pathname.indexOf('/remote/') === 0) return await handleRemote(request, url, env);
       switch (url.pathname) {
         case '/':
         case '/health':
@@ -101,13 +127,15 @@ export default {
             ok: true,
             service: 'aiu-dj-worker',
             version: VERSION,
-            endpoints: ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/inbox/ingest', '/account/reset', '/reset']
+            endpoints: ['/resolve?url=', '/stream?id=', '/queue', '/playlist', '/login', '/submit', '/unsubmit', '/inbox', '/inbox/ingest', '/account/reset', '/reset', '/remote/state', '/remote/cmd', '/remote/ack']
               .concat(uploadsEnabled(env) ? ['/upload', '/uploads', '/audio?id='] : []),
             uploadsEnabled: uploadsEnabled(env),
             maxUploadBytes: uploadsEnabled(env) ? MAX_UPLOAD_BYTES : 0,
             queueBound: !!env.AIU_QUEUE_KV,
             writesProtected: !!env.AIU_HOST_KEY,
             streamEnabled: streamEnabled(env),
+            remoteProtected: !!env.AIU_HOST_KEY,
+            maxRemoteStateBytes: MAX_REMOTE_STATE_BYTES,
             maxTracks: MAX_TRACKS
           });
         case '/playlist':
@@ -1265,19 +1293,219 @@ async function handleInbox(request, url, env) {
       cleared = list.length - keep.length;
       if (cleared) await writeWithdrawn(env, keep).catch(() => null);
     }
-    return json({ ok: true, deleted: ids.length, cleared: cleared });
+    const answer = { ok: true, deleted: ids.length, cleared: cleared };
+    // 3.7.0: remote commands the PC master has run go out with the same call.
+    if (body && Array.isArray(body.remoteIds)) answer.remoteDeleted = await deleteRemoteCmds(env, body.remoteIds);
+    return json(answer);
   }
 
   if (request.method !== 'GET') return json({ ok: false, error: 'method_not_allowed' }, 405);
   const marker = Number(await env.AIU_QUEUE_KV.get(INBOX_MARK)) || 0;
   const withdrawn = await readWithdrawn(env);
+  // 3.7.0: with ?rcmdSince=<marker> the answer also carries the phone remote's waiting commands.
+  // One small KV read while nothing is waiting; the listing only runs once the marker has moved.
+  const remote = url.searchParams.has('rcmdSince') ? await readRemoteCmds(env, Number(url.searchParams.get('rcmdSince')) || 0) : {};
   if (url.searchParams.has('since') && marker <= (Number(url.searchParams.get('since')) || 0)) {
-    return json({ ok: true, items: [], withdrawn: withdrawn, marker: marker, skipped: true });
+    return json(Object.assign({ ok: true, items: [], withdrawn: withdrawn, marker: marker, skipped: true }, remote));
   }
   const list = await env.AIU_QUEUE_KV.list({ prefix: SUB_PREFIX, limit: MAX_INBOX });
   const values = await Promise.all(list.keys.map((k) => env.AIU_QUEUE_KV.get(k.name, 'json').catch(() => null)));
   const items = values.filter((v) => v && typeof v.id === 'string').sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
-  return json({ ok: true, items: items, withdrawn: withdrawn, marker: marker, more: !list.list_complete });
+  return json(Object.assign({ ok: true, items: items, withdrawn: withdrawn, marker: marker, more: !list.list_complete }, remote));
+}
+
+// ---------- 3.7.0 mobile remote bus ----------
+//
+// The PC master deck is the only thing that plays audio and the only thing that writes the queue.
+// It saves a small mirror of itself here (POST /remote/state) and collects taps with its inbox
+// check (GET /inbox?rcmdSince=). A phone remote reads the mirror (GET /remote/state) and sends taps
+// (POST /remote/cmd). Every route needs the host key, so none of this is visible through /queue.
+
+// Plain values only: a short clean string, a finite number, a boolean or null. Anything else is undefined.
+function remoteScalar(v) {
+  if (typeof v === 'string') return cleanText(v, 600);
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'boolean' || v === null) return v;
+  return undefined;
+}
+
+// A flat object of plain values. Nested data, lyrics and anything named like a credential are left out.
+function remoteFlat(obj, maxKeys) {
+  const out = {};
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+  let n = 0;
+  for (const [k, v] of Object.entries(obj)) {
+    if (n >= (maxKeys || 24)) break;
+    if (k.length > 40 || k === 'lyrics' || REMOTE_SECRET_NAME.test(k)) continue;
+    const clean = remoteScalar(v);
+    if (clean === undefined) continue;
+    out[k] = clean;
+    n += 1;
+  }
+  return out;
+}
+
+function remoteRow(t) {
+  const row = remoteFlat(t, 24);
+  return typeof row.id === 'string' && row.id ? row : null;
+}
+
+function byteLength(text) {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+async function handleRemote(request, url, env) {
+  // The key is checked before anything else, unknown /remote/* paths included.
+  const denied = await hostCheck(request, env);
+  if (denied) return denied;
+  if (!env.AIU_QUEUE_KV) return json({ ok: false, error: 'kv_not_bound' }, 503);
+  if (url.pathname === '/remote/state') return await handleRemoteState(request, url, env);
+  if (url.pathname === '/remote/cmd') return await handleRemoteCmd(request, env);
+  if (url.pathname === '/remote/ack') return await handleRemoteAck(request, env);
+  return json({ ok: false, error: 'not_found' }, 404);
+}
+
+async function handleRemoteState(request, url, env) {
+  if (request.method === 'GET') {
+    const stored = await env.AIU_QUEUE_KV.get(REMOTE_STATE_KEY, 'json');
+    const issuedAt = stored && typeof stored.issuedAt === 'number' ? stored.issuedAt : 0;
+    const now = Date.now();
+    if (!issuedAt) return json({ ok: true, state: null, issuedAt: 0, now: now });
+    if (url.searchParams.has('since') && issuedAt <= (Number(url.searchParams.get('since')) || 0)) {
+      return json({ ok: true, skipped: true, issuedAt: issuedAt, now: now });
+    }
+    return json({ ok: true, state: stored, issuedAt: issuedAt, now: now });
+  }
+  if (request.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  if (Number(request.headers.get('Content-Length') || 0) > MAX_REMOTE_STATE_BYTES) return json({ ok: false, error: 'too_large', maxBytes: MAX_REMOTE_STATE_BYTES }, 413);
+  const text = await request.text();
+  if (byteLength(text) > MAX_REMOTE_STATE_BYTES) return json({ ok: false, error: 'too_large', maxBytes: MAX_REMOTE_STATE_BYTES }, 413);
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch (err) {
+    return json({ ok: false, error: 'invalid_json' }, 400);
+  }
+  const src = body && typeof body === 'object' && body.state && typeof body.state === 'object' ? body.state : body;
+  if (!src || typeof src !== 'object' || Array.isArray(src) || !Array.isArray(src.tracks)) return json({ ok: false, error: 'invalid_state' }, 400);
+  const tossed = Number(src.hygieneTossed);
+  const offset = Number(src.lyricOffset);
+  const toggles = {};
+  for (const [k, v] of Object.entries(remoteFlat(src.toggles, 24))) if (typeof v === 'boolean') toggles[k] = v;
+  const issuedAt = Date.now();
+  const clean = {
+    issuedAt: issuedAt,
+    masterHostId: cleanText(src.masterHostId, 64) || null,
+    nowPlaying: remoteRow(src.nowPlaying),
+    preCue: remoteRow(src.preCue),
+    clock: remoteFlat(src.clock, 12),
+    tracks: src.tracks.slice(0, MAX_TRACKS).map(remoteRow).filter(Boolean),
+    inbox: (Array.isArray(src.inbox) ? src.inbox : []).slice(0, MAX_REMOTE_INBOX).map(remoteRow).filter(Boolean),
+    toggles: toggles,
+    hygieneTossed: tossed >= 0 && Number.isFinite(tossed) ? Math.round(tossed) : 0,
+    lyricOffset: Number.isFinite(offset) ? Math.max(-600, Math.min(600, offset)) : 0
+  };
+  const out = JSON.stringify(clean);
+  // The host key is never stored, not even as a value the deck sent by mistake.
+  if (env.AIU_HOST_KEY && out.indexOf(String(env.AIU_HOST_KEY)) !== -1) return json({ ok: false, error: 'secret_in_state' }, 400);
+  const bytes = byteLength(out);
+  if (bytes > MAX_REMOTE_STATE_BYTES) return json({ ok: false, error: 'too_large', maxBytes: MAX_REMOTE_STATE_BYTES }, 413);
+  try {
+    await env.AIU_QUEUE_KV.put(REMOTE_STATE_KEY, out, { expirationTtl: REMOTE_STATE_TTL_SECONDS });
+  } catch (err) {
+    return json({ ok: false, error: 'kv_write_failed' }, 503);
+  }
+  return json({ ok: true, issuedAt: issuedAt, bytes: bytes, tracks: clean.tracks.length, inbox: clean.inbox.length });
+}
+
+// The fields each action may carry. Anything else in the payload is dropped; a bad one is refused.
+function cleanRemotePayload(action, p) {
+  p = p && typeof p === 'object' && !Array.isArray(p) ? p : {};
+  const id = typeof p.id === 'string' && REMOTE_ID.test(p.id) ? p.id : '';
+  switch (action) {
+    case 'transport':
+      return REMOTE_TRANSPORT.indexOf(p.op) !== -1 ? { op: p.op } : null;
+    case 'play_now':
+    case 'swap_up_next':
+    case 'remove_track':
+      return id ? { id: id } : null;
+    case 'move_track':
+      return id && (p.dir === 'up' || p.dir === 'down') ? { id: id, dir: p.dir } : null;
+    case 'add_links': {
+      if (typeof p.text !== 'string') return null;
+      const lines = p.text.slice(0, MAX_REMOTE_TEXT).split(/\r\n?|\n/).map((line) => cleanText(line, 2048)).filter(Boolean).slice(0, 50);
+      return lines.length ? { text: lines.join('\n') } : null;
+    }
+    case 'inbox_action':
+      return id && REMOTE_INBOX_ACTIONS.indexOf(p.action) !== -1 ? { id: id, action: p.action } : null;
+    case 'toggle_setting':
+      return REMOTE_TOGGLES.indexOf(p.name) !== -1 && typeof p.value === 'boolean' ? { name: p.name, value: p.value } : null;
+    case 'lyric_offset':
+      if (typeof p.value === 'number' && Number.isFinite(p.value) && Math.abs(p.value) <= 600) return { value: p.value };
+      if (typeof p.delta === 'number' && Number.isFinite(p.delta) && p.delta !== 0 && Math.abs(p.delta) <= 60) return { delta: p.delta };
+      return null;
+    default:
+      return null;
+  }
+}
+
+// POST /remote/cmd (host) — { cmdId, action, payload }. One KV write for the command and one for the
+// marker the PC master watches. cmdId is the phone's own id for the tap: the PC master runs each cmdId once.
+async function handleRemoteCmd(request, env) {
+  if (request.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  const text = await request.text();
+  if (text.length > MAX_RCMD_BYTES) return json({ ok: false, error: 'too_large' }, 413);
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch (err) {
+    return json({ ok: false, error: 'invalid_json' }, 400);
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ ok: false, error: 'invalid_json' }, 400);
+  if (typeof body.cmdId !== 'string' || !REMOTE_CMD_ID.test(body.cmdId)) return json({ ok: false, error: 'invalid_cmd_id' }, 400);
+  if (typeof body.action !== 'string' || REMOTE_ACTIONS.indexOf(body.action) === -1) return json({ ok: false, error: 'invalid_action' }, 400);
+  const payload = cleanRemotePayload(body.action, body.payload);
+  if (!payload) return json({ ok: false, error: 'invalid_payload' }, 400);
+  const now = Date.now();
+  const id = RCMD_PREFIX + now.toString(36).padStart(9, '0') + ':' + randomTag(6);
+  try {
+    await env.AIU_QUEUE_KV.put(id, JSON.stringify({ id: id, cmdId: body.cmdId, action: body.action, payload: payload, at: now }), { expirationTtl: RCMD_TTL_SECONDS });
+    await env.AIU_QUEUE_KV.put(RCMD_MARK, String(now));
+  } catch (err) {
+    return json({ ok: false, error: 'kv_write_failed' }, 503);
+  }
+  return json({ ok: true, id: id, cmdId: body.cmdId, at: now });
+}
+
+// Waiting commands, oldest first, when the marker is past `since`.
+async function readRemoteCmds(env, since) {
+  const mark = Number(await env.AIU_QUEUE_KV.get(RCMD_MARK)) || 0;
+  if (mark <= since) return { remoteCmds: [], remoteCmdMarker: mark };
+  const list = await env.AIU_QUEUE_KV.list({ prefix: RCMD_PREFIX, limit: MAX_RCMDS });
+  const values = await Promise.all(list.keys.map((k) => env.AIU_QUEUE_KV.get(k.name, 'json').catch(() => null)));
+  const cmds = values.filter((v) => v && typeof v.id === 'string' && typeof v.cmdId === 'string' && typeof v.action === 'string')
+    .sort((a, b) => (a.at || 0) - (b.at || 0) || (a.id < b.id ? -1 : 1));
+  return { remoteCmds: cmds, remoteCmdMarker: mark };
+}
+
+async function deleteRemoteCmds(env, raw) {
+  const ids = (Array.isArray(raw) ? raw : [])
+    .filter((k) => typeof k === 'string' && k.indexOf(RCMD_PREFIX) === 0 && k.length <= 64)
+    .slice(0, MAX_RCMDS);
+  await Promise.all(ids.map((k) => env.AIU_QUEUE_KV.delete(k).catch(() => null)));
+  return ids.length;
+}
+
+// POST /remote/ack (host) — { ids: [...] }. The same removal /inbox/ack does for remoteIds, on its own.
+async function handleRemoteAck(request, env) {
+  if (request.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
+  let body;
+  try {
+    body = JSON.parse(await request.text());
+  } catch (err) {
+    return json({ ok: false, error: 'invalid_json' }, 400);
+  }
+  return json({ ok: true, deleted: await deleteRemoteCmds(env, body && body.ids) });
 }
 
 // POST /inbox/ingest (host) — the host's own intake, e.g. the Discord link catcher.

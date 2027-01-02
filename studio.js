@@ -30,6 +30,9 @@
   id('onAirPill').nextElementSibling.classList.add('release');
   id('onAirPill').nextElementSibling.textContent='v6.1.3';
   id('v6OpenStage').insertAdjacentHTML('afterbegin',icon('stage'));
+  // Share > Remote Mode switches this tab to the zero-audio phone remote (?remote=1).
+  id('btnRemoteMode').insertAdjacentHTML('afterbegin',icon('share'));
+  if(document.documentElement.classList.contains('remote-mode'))document.title='Remote | PC Master';
   const strip=document.createElement('footer');
   strip.className='studio-status';
   strip.append(header.nextElementSibling,id('syncChip'),header.querySelector('.release'),id('btnReset'));

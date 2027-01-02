@@ -1,6 +1,6 @@
 # aiu-dj-worker
 
-The Cloudflare Worker behind the DJ Deck (worker 3.6.1). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
+The Cloudflare Worker behind the DJ Deck (worker 3.7.0). One file (`src/index.js`), no dependencies, free plan. Live address: `https://aiu-dj-worker.musicman12091.workers.dev`.
 
 | Endpoint | What it does |
 |---|---|
@@ -14,7 +14,11 @@ The Cloudflare Worker behind the DJ Deck (worker 3.6.1). One file (`src/index.js
 | `GET /inbox` | Waiting guest requests, plus `withdrawn` (songs guests took back). Needs `X-AIU-Host-Key`. `?since=<marker>` answers instantly when nothing new has arrived. |
 | `POST /login` | `{ name, pin }` checks a guest's name + 4-digit PIN. The first PIN used with a name claims it. PINs are stored as salted SHA-256 hashes. 5 wrong in a row lock the name for 15 minutes (`locked`, `retryAfter`); otherwise `wrong_pin` with `triesLeft`. |
 | `POST /unsubmit` | `{ name, pin, songUuid, subId }` takes back the guest's own song while it's waiting or in the playlist. Refuses `not_yours`, `already_playing`, `already_played`. The deck removes it at its next inbox check; `/playlist` hides it straight away. |
-| `POST /inbox/ack` | `{ ids, withdrawn }` removes requests the deck has taken in and take-backs it has applied. Needs `X-AIU-Host-Key`. |
+| `POST /inbox/ack` | `{ ids, withdrawn }` removes requests the deck has taken in and take-backs it has applied. **3.7.0:** `remoteIds` also removes remote commands the PC master has run. Needs `X-AIU-Host-Key`. |
+| `POST /remote/state` | **3.7.0 mobile remote.** The PC master deck saves the mirror a phone remote shows: `{ masterHostId, nowPlaying, preCue, clock, tracks, inbox, toggles, hygieneTossed, lyricOffset }`. Stored under `remote:state` for 6 hours, at most 128 KB, with `issuedAt` set by the Worker. Only plain fields are kept: lyrics, nested data and anything named like a key or token are dropped, and a body that contains the host key is refused. Needs `X-AIU-Host-Key`. |
+| `GET /remote/state[?since=<issuedAt>]` | **3.7.0.** `{ ok, state, issuedAt, now }`, or `{ ok, skipped: true, issuedAt, now }` when nothing is newer than `since`. Needs `X-AIU-Host-Key`. |
+| `POST /remote/cmd` | **3.7.0.** A phone tap: `{ cmdId, action, payload }` with `action` one of `transport`, `play_now`, `swap_up_next`, `move_track`, `remove_track`, `add_links`, `inbox_action`, `toggle_setting`, `lyric_offset`. Kept for 5 minutes under `rcmd:<time>:<random>`; bumps `remote:cmd_mark`. `GET /inbox?rcmdSince=<marker>` returns waiting commands as `remoteCmds` + `remoteCmdMarker`. Needs `X-AIU-Host-Key`. |
+| `POST /remote/ack` | **3.7.0.** `{ ids }` removes remote commands the PC master has run (same as `remoteIds` on `/inbox/ack`). Needs `X-AIU-Host-Key`. |
 | `POST /inbox/ingest` | **3.6.0.** The host's own intake (used by `tools/discord-link-catcher`). `{ items: [{ url, submittedBy, blurb, capturedAt }] }` (or one such object), up to 20 per call, with `X-AIU-Host-Key`. Takes Suno song links and YouTube links (`songUuid: "yt-<11-character id>"`, title and channel from YouTube oEmbed). No name/PIN, no cooldown, and it works while guest requests are paused. Answers `{ ok, accepted: [{ id, songUuid, title, artist }], rejected: [{ url, error }] }`; a song already waiting, queued or playing is `already_in_queue`. Records use the same `sub:` ids (30 characters) and inbox as guest requests, with `source: "ingest"` and no `owner`. Costs one KV list per call. |
 | `POST /account/reset` | `{ name }` forgets a guest's PIN so their next one claims the name again. Needs `X-AIU-Host-Key`. |
 | `GET /health` | Status check. |

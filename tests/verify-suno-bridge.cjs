@@ -57,11 +57,13 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 
 (async () => {
-  // ---- Guard 0: 0 diffs in tools/discord-link-catcher/ and worker/, plus Desktop\AIU-Suno-Bridge SHA-256 parity
-  const diff = execFileSync('git', ['diff', '5d6f65c', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
-  const status = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
-  assert.equal(diff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 5d6f65c');
-  assert.equal(status, '', 'tools/discord-link-catcher/ and worker/ must have 0 dirty/untracked files');
+  // ---- Guard 0: 0 diffs in the two extensions under tools/ (worker/ is not frozen: Worker 3.7.0 adds the remote bus),
+  //      plus Desktop\AIU-Suno-Bridge SHA-256 parity
+  const FROZEN = ['tools/discord-link-catcher/', 'tools/suno-playlist-bridge/'];
+  const diff = execFileSync('git', ['diff', '5d6f65c', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
+  const status = execFileSync('git', ['status', '--porcelain', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
+  assert.equal(diff, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
+  assert.equal(status, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 dirty/untracked files');
   const extFiles = readdirSync(EXT).sort();
   assert.deepEqual(extFiles, ['README.md', 'background.js', 'content-deck.js', 'core.js', 'manifest.json', 'popup.html', 'popup.js'], 'the bridge is exactly 7 files');
   assert.equal(JSON.parse(readFileSync(join(EXT, 'manifest.json'), 'utf8')).version, '6.1.2');
@@ -71,7 +73,7 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
       assert.equal(sha256(join(DESKTOP_EXT, f)), sha256(join(EXT, f)), 'SHA-256 match for ' + f);
     }
   }
-  ok('0 diffs in tools/discord-link-catcher/ and worker/ + Desktop\\AIU-Suno-Bridge SHA-256 parity (7 files)');
+  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/ + Desktop\\AIU-Suno-Bridge SHA-256 parity (7 files)');
 
   // ---- Mock studio-api.prod.suno.com state
   const apiCalls = [];
