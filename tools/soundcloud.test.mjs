@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const B = require('../broadcast-v6.js');
@@ -130,6 +131,14 @@ test('deck shell: one SoundCloud frame, widget src, postMessage bridge, mutual e
   assert.match(stageJs, /const wantVideo = !!\(m && !soundcloud && s\.stageVideo !== false && !clock\.idle\);/);
 });
 
+test('Copy Chat Link leaves the URL out for a private SoundCloud share link', () => {
+  assert.match(indexHtml, /const secretLink = trackTypeOf\(np\) === 'soundcloud' && \/\\\/s-\[a-z0-9\]\+\$\/\.test\(String\(np\.songUuid \|\| ''\)\);/);
+  assert.match(indexHtml, /formatNowPlayingChatLine\(secretLink \? Object\.assign\(\{\}, np, \{ originalUrl: '', url: '', canonicalUrl: '' \}\) : np\)/);
+  const secret = { title: 'Private Cut', artist: 'Some Artist', trackType: 'soundcloud', songUuid: 'sc-some-artist/private-cut/s-abc123xyz', originalUrl: 'https://soundcloud.com/some-artist/private-cut/s-AbC123xyZ' };
+  assert.equal(Slots.formatNowPlayingChatLine(Object.assign({}, secret, { originalUrl: '', url: '', canonicalUrl: '' })), 'Now Playing: Private Cut — Some Artist');
+  assert.equal(Slots.formatNowPlayingChatLine({ title: 'Flickermood', artist: 'Forss', trackType: 'soundcloud', songUuid: 'sc-forss/flickermood', originalUrl: 'https://soundcloud.com/forss/flickermood' }), 'Now Playing: Flickermood — Forss | https://soundcloud.com/forss/flickermood');
+});
+
 // ---- Worker 3.8.0 /resolve
 
 let fixtureNumber = 0;
@@ -242,4 +251,61 @@ test('Worker /resolve: 400 JSON for a redirect off SoundCloud, a set, and a non-
       assert.deepEqual([r.status, r.body.error], [400, 'not_suno'], link);
     }
   });
+});
+
+// ---- Worker 3.8.0 guest and host intake (this repo's Worker over an in-memory KV; SoundCloud answered by local fixtures)
+
+test('Worker /submit, /unsubmit and /inbox/ingest take SoundCloud track and short links and refuse sets', async () => {
+  const { loadWorker, KEY } = require('../tests/lib-worker-fixture.cjs');
+  const W = await loadWorker(fileURLToPath(new URL('..', import.meta.url)));
+  W.scTracks.set('/forss/flickermood', { title: 'Flickermood by Forss', author_name: 'Forss', thumbnail_url: 'https://i1.sndcdn.com/artworks-flick-t500x500.jpg' });
+  W.scTracks.set('/forss/second', { title: 'Second by Forss', author_name: 'Forss' });
+  W.scShortLinks.set('ShortOne1', 'https://soundcloud.com/forss/second?si=abc&utm_source=clipboard');
+  W.scShortLinks.set('ShortSet1', 'https://soundcloud.com/forss/sets/soulhack?si=abc');
+
+  // Guest: a full track link, tracking parameters and all.
+  const sent = await W.call('/submit', { url: 'https://m.soundcloud.com/Forss/Flickermood?si=x&utm_source=y', name: 'Gwen', pin: '4321', blurb: 'spin it' });
+  assert.equal(sent.status, 200);
+  assert.deepEqual([sent.body.ok, sent.body.songUuid, sent.body.title, sent.body.artist, sent.body.name], [true, 'sc-forss/flickermood', 'Flickermood', 'Forss', 'Gwen']);
+  const stored = JSON.parse(W.kv.value(sent.body.id));
+  assert.deepEqual([stored.songUuid, stored.trackType, stored.originalUrl, stored.coverUrl, stored.submittedBy, stored.blurb],
+    ['sc-forss/flickermood', 'soundcloud', 'https://soundcloud.com/forss/flickermood', 'https://i1.sndcdn.com/artworks-flick-t500x500.jpg', 'Gwen', 'spin it']);
+
+  // A set is refused with a 400 the guest page has plain words for; so is a profile. Nothing is stored.
+  const before = W.ops.put;
+  for (const [link, error] of [['https://soundcloud.com/forss/sets/soulhack', 'playlist'], ['https://on.soundcloud.com/ShortSet1', 'playlist'], ['https://soundcloud.com/forss', 'not_a_song_link']]) {
+    const r = await W.call('/submit', { url: link, name: 'Gwen', pin: '4321' });
+    assert.deepEqual([r.status, r.body.ok, r.body.error], [400, false, error], link);
+  }
+  assert.equal(W.ops.put, before, 'a refused link writes nothing');
+
+  // The host deck sees the request in its inbox, typed and linked.
+  const inbox = await W.call('/inbox', undefined, KEY);
+  const item = inbox.body.items.find((x) => x.id === sent.body.id);
+  assert.deepEqual([item.songUuid, item.trackType, item.originalUrl, item.submittedBy], ['sc-forss/flickermood', 'soundcloud', 'https://soundcloud.com/forss/flickermood', 'Gwen']);
+
+  // The same track again is a duplicate while it waits; the guest can take their own request back by its SoundCloud ID.
+  const again = await W.call('/inbox/ingest', { items: [{ url: 'https://soundcloud.com/forss/flickermood', submittedBy: 'Dana' }] }, KEY);
+  assert.deepEqual([again.body.accepted.length, again.body.rejected[0].error], [0, 'already_in_queue']);
+  const wrong = await W.call('/unsubmit', { name: 'Mallory', pin: '9999', songUuid: 'sc-forss/flickermood', subId: sent.body.id });
+  assert.deepEqual([wrong.status, wrong.body.error], [403, 'not_yours']);
+  const back = await W.call('/unsubmit', { name: 'Gwen', pin: '4321', songUuid: 'sc-forss/flickermood', subId: sent.body.id });
+  assert.deepEqual([back.status, back.body.ok, back.body.songUuid], [200, true, 'sc-forss/flickermood']);
+  assert.equal(W.kv.value(sent.body.id), null);
+
+  // Host intake (the Discord catcher's route): track + short link accepted, a set and a short link to a set rejected.
+  const ingest = await W.call('/inbox/ingest', { items: [
+    { url: 'https://soundcloud.com/forss/flickermood', submittedBy: 'Dana', blurb: 'from chat', capturedAt: 1700000000000 },
+    { url: 'https://on.soundcloud.com/ShortOne1', submittedBy: 'Eli' },
+    { url: 'https://soundcloud.com/forss/sets/soulhack', submittedBy: 'Eli' },
+    { url: 'https://on.soundcloud.com/ShortSet1', submittedBy: 'Eli' },
+    { url: 'https://soundcloud.com/discover', submittedBy: 'Eli' }
+  ] }, KEY);
+  assert.equal(ingest.status, 200);
+  assert.deepEqual(ingest.body.accepted.map((a) => [a.songUuid, a.title, a.artist]), [['sc-forss/flickermood', 'Flickermood', 'Forss'], ['sc-forss/second', 'Second', 'Forss']]);
+  assert.deepEqual(ingest.body.rejected.map((r) => r.error), ['playlist', 'playlist', 'not_a_song_link']);
+  const rec = JSON.parse(W.kv.value(ingest.body.accepted[1].id));
+  assert.deepEqual([rec.trackType, rec.originalUrl, rec.submittedBy, rec.source], ['soundcloud', 'https://soundcloud.com/forss/second', 'Eli', 'ingest']);
+  const noKey = await W.call('/inbox/ingest', { items: [{ url: 'https://soundcloud.com/forss/flickermood' }] });
+  assert.equal(noKey.status, 401);
 });

@@ -322,6 +322,34 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     assert.doesNotMatch(voiceInbox, /OldVoice|OldIgnored99|OldPreArm1/);
     ok('auto-injects pre-existing Discord + Host Deck tabs and captures Voice Channel side-drawer links');
 
+    // ---- v6.1.0 SoundCloud in the voice drawer: a canonical track link (anchor, tracking parameters) and an
+    // on.soundcloud.com short link (plain text) are captured; a /sets/ link and a site page are ignored.
+    await discord.evaluate(() => {
+      const ol = document.querySelector('aside ol[data-list-id="chat-messages"]');
+      ol.insertAdjacentHTML('beforeend',
+        '<li><div data-list-item-id="chat-messages___chat-messages-2000000000000000020">' +
+        '<h3><span class="username_drawer">CloudHost</span></h3>' +
+        '<div class="messageContent_drawer">cloud drop <a href="https://m.soundcloud.com/Forss/Flickermood?si=abc&amp;utm_source=clipboard">soundcloud.com/forss/flickermood</a>' +
+        ' and a set https://soundcloud.com/forss/sets/soulhack plus https://soundcloud.com/discover</div></div></li>'
+      );
+      ol.insertAdjacentHTML('beforeend',
+        '<li><div id="chat-messages-2000000000000000021">' +
+        '<div class="messageContent_drawer">short one https://on.soundcloud.com/VoiceSc01</div></div></li>'
+      );
+    });
+    await until(deck, () => {
+      const t = document.querySelector('#v6InboxList').innerText;
+      return t.includes('Flickermood') && t.includes('VoiceSc01');
+    });
+    await sleep(500);
+    const cloudInbox = await inbox();
+    assert.match(cloudInbox, /Flickermood\nCloudHost · Discord · this PC only\n“cloud drop soundcloud\.com\/forss\/flickermood and a set plus”/);
+    assert.match(cloudInbox, /SoundCloud link · VoiceSc01\nCloudHost · Discord · this PC only\n“short one”/);
+    assert.doesNotMatch(cloudInbox, /soulhack|Soulhack|Discover/);
+    assert.deepEqual(await deck.evaluate(() => JSON.parse(localStorage.getItem('aiu_discord_captures_v1')).filter((c) => /soundcloud/.test(c.url)).map((c) => [c.url, c.songUuid])),
+      [['https://soundcloud.com/forss/flickermood', 'sc-forss/flickermood'], ['https://on.soundcloud.com/VoiceSc01', 'scshort-VoiceSc01']]);
+    ok('voice drawer: canonical SoundCloud track link + on.soundcloud.com short link reach the Bot Inbox; /sets/ and site pages ignored');
+
     // ---- no deck tab open and no key: held, then delivered when the deck opens
     await deck.close();
     await discord.evaluate(([s3]) => {
@@ -361,6 +389,25 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     assert.deepEqual([record.songUuid, record.submittedBy, record.blurb, record.source, record.title], ['yt-abcdefghijk', 'ViaWorker', 'deck is closed', 'ingest', 'A YouTube title']);
     await until(popup, () => /1 to Worker/.test(document.querySelector('#stats').textContent));
     ok('host-key fallback posts to /inbox/ingest');
+
+    // ---- v6.1.0: a SoundCloud track link takes the same route; the set next to it is never sent
+    W.scTracks.set('/forss/worker-cut', { title: 'Worker Cut by Forss', author_name: 'Forss' });
+    await discord.evaluate(() => {
+      const ol = document.querySelector('aside ol[data-list-id="chat-messages"]');
+      ol.insertAdjacentHTML('beforeend',
+        '<li id="chat-messages-2000000000000000050"><h3><span id="message-username-2000000000000000050">CloudViaWorker</span></h3>' +
+        '<div id="message-content-2000000000000000050">deck still closed https://soundcloud.com/Forss/Worker-Cut?si=zz and https://soundcloud.com/forss/sets/soulhack</div></li>'
+      );
+    });
+    for (let i = 0; i < 40 && [...W.kv.m.keys()].filter((k) => k.startsWith('sub:')).length < 2; i++) await sleep(250);
+    await sleep(500);
+    const cloudSubs = [...W.kv.m.keys()].filter((k) => k.startsWith('sub:') && !subs.includes(k));
+    assert.equal(cloudSubs.length, 1, 'one SoundCloud track stored, the set is not');
+    const cloudRecord = JSON.parse(W.kv.value(cloudSubs[0]));
+    assert.deepEqual([cloudRecord.songUuid, cloudRecord.trackType, cloudRecord.originalUrl, cloudRecord.submittedBy, cloudRecord.blurb, cloudRecord.source, cloudRecord.title, cloudRecord.artist],
+      ['sc-forss/worker-cut', 'soundcloud', 'https://soundcloud.com/forss/worker-cut', 'CloudViaWorker', 'deck still closed and', 'ingest', 'Worker Cut', 'Forss']);
+    await until(popup, () => /2 to Worker/.test(document.querySelector('#stats').textContent));
+    ok('host-key fallback posts a SoundCloud track to /inbox/ingest; /sets/ is not relayed');
 
     assert.deepEqual(errors, []);
     ok('no page errors');

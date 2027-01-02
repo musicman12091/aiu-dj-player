@@ -112,12 +112,12 @@
       </div>
     </section>
 
-    <!-- Send a song: one Suno link (live now). YouTube links and audio files are labelled
-         "coming soon" until the Worker and the deck can take them. -->
+    <!-- Send a song: one Suno link or one SoundCloud track link (live now). YouTube links and audio
+         files are labelled "coming soon" until the Worker and the deck can take them. -->
     <form id="submitForm" class="theme-card" style="padding:.75rem;display:flex;flex-direction:column;gap:.5rem" novalidate aria-labelledby="uploaderTitle">
       <h2 id="uploaderTitle" class="text-sm font-bold text-white">Send a song to the DJ</h2>
-      <p class="text-[11px] text-slate-300 leading-snug">Paste the link to one Suno song.</p>
-      <label for="upUrl" class="theme-label">Suno song link</label>
+      <p class="text-[11px] text-slate-300 leading-snug">Paste the link to one Suno song or one SoundCloud track.</p>
+      <label for="upUrl" class="theme-label">Suno or SoundCloud link</label>
       <input id="upUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="500" class="theme-field" placeholder="https://suno.com/song/…">
       <p id="upLinkInfo" class="hidden" aria-live="polite"></p>
       <label for="upNote" class="theme-label">About your song (optional)</label>
@@ -271,7 +271,11 @@
       }
 
       function shortId(u) {
-        return 'Suno track · ' + String(u || '').slice(0, 8);
+        const id = String(u || '');
+        // A SoundCloud track with no title yet: the words of its own link.
+        const cloud = /^sc-[a-z0-9_-]+\/([a-z0-9_-]+)/.exec(id);
+        if (cloud) return cloud[1].split(/[-_]+/).filter(Boolean).map(function (w) { return w.charAt(0).toUpperCase() + w.slice(1); }).join(' ') || 'SoundCloud track';
+        return 'Suno track · ' + id.slice(0, 8);
       }
 
       // ---------- who you are ----------
@@ -609,6 +613,13 @@
         if (song) return song[0];
         const short = s.match(/(?:https?:\/\/)?(?:www\.)?suno\.(?:com|ai)\/s\/[A-Za-z0-9_-]{4,32}/i);
         if (short) return short[0];
+        // One SoundCloud track or short link; a set or a profile page is not one track.
+        const cloud = s.match(/(?:https?:\/\/)?(?:(?:www\.|m\.)?soundcloud\.com|on\.soundcloud\.com|soundcloud\.app\.goo\.gl)\/[^\s"'<>]+/i);
+        if (cloud) {
+          const c = window.__submitPage ? window.__submitPage.classifyUrl(cloud[0]) : null;
+          if (c && c.ok && c.kind === 'soundcloud') return c.url;
+          return { error: c && /set/i.test(c.error || '') ? 'soundcloud_set' : 'soundcloud_not_track' };
+        }
         if (/suno\.(?:com|ai)\/playlists?\//i.test(s)) return { error: 'playlist' };
         if (/image_|\.(?:jpe?g|png|webp)/i.test(s) && /suno/i.test(s)) return { error: 'image_url' };
         const bare = s.trim().match(new RegExp('^' + UUID_SRC + '$'));
@@ -623,6 +634,11 @@
         bad_pin: 'Your PIN needs to be exactly 4 numbers.',
         playlist: 'That\'s a playlist link. Open the song itself and share that.',
         image_url: 'That\'s a cover image link. Share the song itself.',
+        soundcloud_set: 'That\'s a SoundCloud set. Open one track and share that.',
+        soundcloud_not_track: 'That SoundCloud link doesn\'t point to one track.',
+        not_soundcloud: 'That short link doesn\'t lead to a SoundCloud track.',
+        short_link_unresolved: 'SoundCloud couldn\'t open that short link. Copy the track link again.',
+        short_link_unreachable: 'SoundCloud didn\'t answer just now. Try again in a minute.',
         not_suno: 'That isn\'t a Suno link.',
         not_a_song_link: 'That isn\'t a Suno song link.',
         invalid_url: 'That isn\'t a Suno song link.',

@@ -159,7 +159,7 @@ test('v5.0: shared theme, reset modal, Auto-Next default OFF, sw cache v8 + cast
   assert.match(indexHtml, /let autoAdvance = false;/);
   assert.match(indexHtml, /autoAdvance = lsGet\(SETTINGS\.autoNext\) === 'on';/);
   assert.match(indexHtml, /a\.loop = false;/);
-  assert.match(sw, /const CACHE = 'aiu-deck-shell-v18';/);
+  assert.match(sw, /const CACHE = 'aiu-deck-shell-v19';/);
   assert.match(sw, /\.\/assets\/castle-ice\.webp/);
 });
 
@@ -183,7 +183,10 @@ test('v4.2: guest page has no way back to the deck and no developer wording', ()
   assert.match(submitHtml, /\.btn-send \{[^}]*background: #9E142B; color: #FFFFFF; border: 2px solid #C5AAFF;/);
   assert.match(submitHtml, /\.btn-send:disabled \{[^}]*color: #D6CFE2;[^}]*opacity: 1;/);
   assert.match(submitHtml, /\.btn-clear \{[^}]*border: 1px solid #9984DC;/);
-  assert.match(uploader, /var LIVE = \{ suno: true, youtube: false, file: false \};/);
+  assert.match(uploader, /var LIVE = \{ suno: true, youtube: false, soundcloud: true, file: false \};/);
+  assert.match(uploader, /'SoundCloud track link ✓'/);
+  assert.match(uploader, /'That\\'s a SoundCloud set\. Open one track and share that\.'/);
+  assert.match(submitHtml, /Paste the link to one Suno song or one SoundCloud track\./);
   assert.match(uploader, /Audio file uploads coming soon — paste a Suno link for now\./);
   assert.match(uploader, /YouTube links coming soon — paste a Suno link for now\./);
   assert.match(uploader, /URL\.revokeObjectURL\(previewUrl\)/);
@@ -258,7 +261,7 @@ test('every installed shell path exists and activation only removes obsolete hos
     },
     caches: {
       open: async () => ({ addAll: paths => { installed = paths; } }),
-      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'aiu-deck-shell-v16', 'aiu-deck-shell-v17', 'aiu-deck-shell-v18', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell', 'zur-shell-v21', 'AIU-DECK-SHELL-v3', 'xaiu-deck-shell-v1'],
+      keys: async () => ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'aiu-deck-shell-v16', 'aiu-deck-shell-v17', 'aiu-deck-shell-v18', 'aiu-deck-shell-v19', 'other', 'aiu-beta-deck-shell-v9', 'zur-shell', 'zur-shell-v21', 'AIU-DECK-SHELL-v3', 'xaiu-deck-shell-v1'],
       delete: key => removed.push(key)
     }
   };
@@ -276,8 +279,8 @@ test('every installed shell path exists and activation only removes obsolete hos
     assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
   }
   assert.equal(new Set(installed).size, installed.length, 'no duplicate shell paths');
-  // Strict aiu-deck-shell-* eviction: every older deck shell goes (including v17), v18 and every other cache stay.
-  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'aiu-deck-shell-v16', 'aiu-deck-shell-v17']);
+  // Strict aiu-deck-shell-* eviction: every older deck shell goes (including v18), v19 and every other cache stay.
+  assert.deepEqual(removed, ['aiu-deck-shell-v7', 'aiu-deck-shell-v8', 'aiu-deck-shell-v9', 'aiu-deck-shell-v10', 'aiu-deck-shell-v11', 'aiu-deck-shell-v12', 'aiu-deck-shell-v13', 'aiu-deck-shell-v14', 'aiu-deck-shell-v15', 'aiu-deck-shell-v16', 'aiu-deck-shell-v17', 'aiu-deck-shell-v18']);
 });
 
 test('v6.1.2: sw v15 serves request.mode === "navigate" network-first (revalidated) with cache fallback', async () => {

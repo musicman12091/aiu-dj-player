@@ -93,6 +93,39 @@ test('only Suno song links and YouTube video links pass, in one canonical form, 
   );
 });
 
+test('v6.1.0: SoundCloud track and short links pass in one canonical form; sets, profiles and site pages are ignored', () => {
+  const ok = {
+    'https://soundcloud.com/Forss/Flickermood?utm_source=clipboard&utm_medium=text&si=abc': 'https://soundcloud.com/forss/flickermood',
+    'https://www.soundcloud.com/forss/flickermood/': 'https://soundcloud.com/forss/flickermood',
+    'http://m.soundcloud.com/forss/flickermood?si=x': 'https://soundcloud.com/forss/flickermood',
+    'https://soundcloud.com/some-artist/Private_Cut/s-AbC123xyZ?si=1': 'https://soundcloud.com/some-artist/private_cut/s-AbC123xyZ',
+    'https://soundcloud.com/a/b?secret_token=s-QwErTy': 'https://soundcloud.com/a/b/s-QwErTy',
+    'https://on.soundcloud.com/AbC12xyZ9': 'https://on.soundcloud.com/AbC12xyZ9',
+    'https://on.soundcloud.com/AbC12xyZ9?si=1': 'https://on.soundcloud.com/AbC12xyZ9',
+    'https://soundcloud.app.goo.gl/QwEr7': 'https://soundcloud.app.goo.gl/QwEr7'
+  };
+  for (const [href, want] of Object.entries(ok)) assert.equal(Core.musicLink(href), want, href);
+  for (const bad of ['https://soundcloud.com/forss/sets/soulhack', 'https://soundcloud.com/forss/sets/soulhack/s-Tok3n', 'https://soundcloud.com/discover', 'https://soundcloud.com/discover/sets/charts',
+    'https://soundcloud.com/stream', 'https://soundcloud.com/you/likes', 'https://soundcloud.com/search?q=forss', 'https://soundcloud.com/search/sounds?q=x', 'https://soundcloud.com/upload',
+    'https://soundcloud.com/settings/account', 'https://soundcloud.com/forss', 'https://soundcloud.com/forss/tracks', 'https://soundcloud.com/forss/flickermood/comments', 'https://soundcloud.com/',
+    'https://on.soundcloud.com/', 'https://on.soundcloud.com/a/b', 'https://w.soundcloud.com/player/?url=https://soundcloud.com/a/b', 'https://api.soundcloud.com/tracks/1',
+    'https://soundcloud.com.evil.test/a/b', 'https://evil.test/?u=https://soundcloud.com/a/b']) {
+    assert.equal(Core.musicLink(bad), null, bad);
+  }
+  assert.deepEqual(
+    Core.musicLinksIn({ links: ['https://soundcloud.com/forss/flickermood?si=anchor'], text: 'same one https://m.soundcloud.com/Forss/Flickermood, a short <https://on.soundcloud.com/AbC12xyZ9> and a set https://soundcloud.com/forss/sets/soulhack' }),
+    ['https://soundcloud.com/forss/flickermood', 'https://on.soundcloud.com/AbC12xyZ9']
+  );
+  const c = Core.createCatcher({ channel: CH, maxId: '1000000000000000100', seenLinks: [] });
+  const got = c.offer({ id: '1000000000000000200', channel: CH, links: [], author: 'Cloud', text: 'new one https://soundcloud.com/forss/flickermood?si=1 enjoy', at: 1700000000000 });
+  assert.deepEqual(got, [{ url: 'https://soundcloud.com/forss/flickermood', submittedBy: 'Cloud', blurb: 'new one enjoy', capturedAt: 1700000000000 }]);
+  // The relay's own filter (background.js) lets exactly these canonical forms through.
+  const LINK = new RegExp(readFileSync(new URL('./discord-link-catcher/background.js', import.meta.url), 'utf8').match(/const LINK = \/(.+)\/;/)[1]);
+  for (const want of Object.values(ok)) assert.ok(LINK.test(want), want);
+  for (const bad of ['https://soundcloud.com/forss/sets/soulhack', 'https://soundcloud.com/forss', 'https://soundcloud.com/Forss/Flickermood', 'https://evil.test/soundcloud.com/a/b']) assert.ok(!LINK.test(bad), bad);
+  assert.equal(JSON.parse(readFileSync(new URL('./discord-link-catcher/manifest.json', import.meta.url), 'utf8')).version, '6.1.0');
+});
+
 test('captures only messages newer than the Arm line, in the armed channel, each link once (anchors + plain text)', () => {
   const song = (n) => 'https://suno.com/song/' + UUID.slice(0, 35) + n;
   const c = Core.createCatcher({ channel: CH, maxId: '1000000000000000100', seenLinks: [song(9)] });

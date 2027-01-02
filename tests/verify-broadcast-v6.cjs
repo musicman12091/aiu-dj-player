@@ -32,16 +32,17 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 (async () => {
   // ---- Static & repo guard: 0 diffs in the two extensions under tools/ (worker/ is not frozen: Worker 3.7.0 adds
   //      the remote bus), sw.js v18, 0 backdrop-filter
-  const FROZEN = ['tools/discord-link-catcher/', 'tools/suno-playlist-bridge/'];
+  // (tools/discord-link-catcher/ is no longer frozen: catcher 6.1.0 takes SoundCloud links.)
+  const FROZEN = ['tools/suno-playlist-bridge/'];
   const frozenDiff = execFileSync('git', ['diff', '5d6f65c', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
   const frozenStatus = execFileSync('git', ['status', '--porcelain', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
-  assert.equal(frozenDiff, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
-  assert.equal(frozenStatus, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 untracked/dirty files');
+  assert.equal(frozenDiff, '', 'tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
+  assert.equal(frozenStatus, '', 'tools/suno-playlist-bridge/ must have 0 untracked/dirty files');
   assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.8\.0';/);
-  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v18';/);
+  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v19';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/, Worker 3.8.0, sw.js v18, 0 backdrop-filter blur');
+  ok('0 diffs in tools/suno-playlist-bridge/, Worker 3.8.0, sw.js v19, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.

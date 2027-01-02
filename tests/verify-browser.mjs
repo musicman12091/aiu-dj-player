@@ -867,6 +867,22 @@ async function submitScenario(vp) {
   const sOut = [];
   for (const u of suno) { const r = await setUrl(u); sOut.push(r.info === 'theme-ok' && r.send); }
   check(G, 'e2 Suno song links (3/3) enable Send to DJ', sOut.every(Boolean), sOut.filter(Boolean).length + '/' + sOut.length);
+  // SoundCloud: one track (full, mobile, private share, short) enables Send; a set, a profile and site pages do not.
+  const cloud = ['https://soundcloud.com/Forss/Flickermood?utm_source=clipboard&si=abc', 'm.soundcloud.com/forss/flickermood', 'https://soundcloud.com/some-artist/private-cut/s-AbC123xyZ', 'https://on.soundcloud.com/AbC12xyZ9', 'https://soundcloud.app.goo.gl/QwEr7'];
+  const cOut = [];
+  for (const u of cloud) { const r = await setUrl(u); cOut.push(r.info === 'theme-ok' && r.send && r.msg === 'SoundCloud track link ✓'); }
+  const cloudLink = await evaluate('window.__guest.extractLink("https://soundcloud.com/Forss/Flickermood?utm_source=clipboard&si=abc")');
+  check(G, 'e2b SoundCloud track / private / short links (5/5) enable Send to DJ; tracking parameters dropped from what is sent',
+    cOut.every(Boolean) && cloudLink === 'https://soundcloud.com/forss/flickermood', { ok: cOut.filter(Boolean).length + '/' + cOut.length, sent: cloudLink });
+  const cloudBad = ['https://soundcloud.com/forss/sets/soulhack', 'https://soundcloud.com/forss', 'https://soundcloud.com/discover', 'https://soundcloud.com/search?q=forss', 'https://soundcloud.com/you/likes', 'https://on.soundcloud.com/a/b'];
+  const cbOut = [];
+  for (const u of cloudBad) { const r = await setUrl(u); cbOut.push(r.info === 'theme-err' && !r.send && /SoundCloud/.test(r.msg) && !/json|payload|backend/i.test(r.msg)); }
+  const setMsg = (await setUrl(cloudBad[0])).msg;
+  const forcedSet = await evaluate('(async () => { const btn = document.getElementById("upSend"); btn.disabled = false; btn.click(); await new Promise((r) => setTimeout(r, 150)); return document.getElementById("upStatus").textContent; })()');
+  check(G, 'e2c SoundCloud sets / profiles / site pages (6/6) rejected in plain words; a forced Send of a set sends nothing',
+    cbOut.every(Boolean) && setMsg === 'That\'s a SoundCloud set. Open one track and share that.' && posts() === 0 && /SoundCloud set/.test(forcedSet),
+    { ok: cbOut.filter(Boolean).length + '/' + cbOut.length, setMsg, forcedSet, posts: posts() });
+  await evaluate('(() => { const s = document.getElementById("upStatus"); s.className = "hidden"; s.textContent = ""; return true; })()');
   const yt = ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ', 'https://m.youtube.com/shorts/dQw4w9WgXcQ', 'https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=x'];
   const yOut = [];
   for (const u of yt) { const r = await setUrl(u); yOut.push(!r.send && r.msg === 'YouTube links coming soon — paste a Suno link for now.'); }
@@ -1053,12 +1069,12 @@ async function v51KintsugiScenario(vp) {
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV18: swText.includes("const CACHE = 'aiu-deck-shell-v18';"),
+      swHasV18: swText.includes("const CACHE = 'aiu-deck-shell-v19';"),
       swHasTex: swText.includes('./assets/eclipse.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 Eclipse backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v18, 0 leading /assets/',
+  check(G, 'v1 Eclipse backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v19, 0 leading /assets/',
     visualAudit.bgHasEclipse && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
     visualAudit.swHasV18 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
@@ -1090,7 +1106,7 @@ async function v51KintsugiScenario(vp) {
     } catch (e) { title = 'ERR ' + e.message; }
     frame.remove();
     const names = await caches.keys();
-    const cache = await caches.open('aiu-deck-shell-v18');
+    const cache = await caches.open('aiu-deck-shell-v19');
     const liveText = await (await fetch('./index.html', { cache: 'no-store' })).text();
     let cachedText = '';
     for (let i = 0; i < 20; i++) {
@@ -1118,9 +1134,9 @@ async function v51KintsugiScenario(vp) {
   await navigate(BASE + 'index.html');
   await sleep(600);
   await installProbes();
-  check(G, 'v1b sw v18 active + controlling, deck and iframe navigations answered by the worker network-first, only the v18 shell cached and it matches the live deck',
+  check(G, 'v1b sw v19 active + controlling, deck and iframe navigations answered by the worker network-first, only the v19 shell cached and it matches the live deck',
     swNav.active && swNav.controlled && swNav.deckViaWorker && swNav.deckBooted && swNav.frameLoaded && swNav.frameTitle === 'seed' && swNav.viaWorker &&
-    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v18' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
+    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v19' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
 
   // (1c) v6.1.2: Unpublished Vault Shield toggle defaults ON, persists OFF/ON in aiu_suno_public_only_v1, deck is tagged v15.
   await click('[data-view="party"]');
@@ -1199,11 +1215,12 @@ async function v51KintsugiScenario(vp) {
 
   // Play first track (Suno)
   await click('#btnAdvanceNext');
-  await sleep(400);
+  // No fixed sleeps around the button: wait (<= 1500 ms each) until it is enabled, then until it shows the copy.
+  await until('!document.getElementById("btnCopyChatLink").disabled', 1500);
 
   // Test COPY CHAT LINK on Suno track: enabled, sets data-last-copied, flashes COPIED ✓ in accent
   await click('#btnCopyChatLink');
-  await sleep(120);
+  await until('document.getElementById("btnCopyChatLink").classList.contains("is-copied")', 1500);
   const copySuno = await evaluate(`(() => {
     const b = document.getElementById('btnCopyChatLink');
     return {
@@ -1238,8 +1255,9 @@ async function v51KintsugiScenario(vp) {
   await sleep(500);
 
   // Test COPY CHAT LINK on local .mp3 omits blob: URL
+  await until('!document.getElementById("btnCopyChatLink").disabled', 1500);
   await click('#btnCopyChatLink');
-  await sleep(120);
+  await until('(() => { const b = document.getElementById("btnCopyChatLink"); return b.classList.contains("is-copied") && (b.dataset.lastCopied || "") !== ' + JSON.stringify(copySuno.lastCopied) + '; })()', 1500);
   const copyLocal = await evaluate('document.getElementById("btnCopyChatLink").dataset.lastCopied || ""');
   check(G, 'v4 COPY CHAT LINK on local audio omits blob:/file: URL',
     copyLocal.startsWith('Now Playing: ') && !copyLocal.includes('blob:') && !copyLocal.includes(' | '), { lastCopied: copyLocal });

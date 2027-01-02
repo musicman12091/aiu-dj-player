@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AIU Discord Link Catcher",
-  "version": "6.0.3",
-  "description": "Read-only. After you press Arm in one Discord channel, new Suno and YouTube links are passed to your AIU host deck.",
+  "version": "6.1.0",
+  "description": "Read-only. After you press Arm in one Discord channel, new Suno, YouTube and SoundCloud links are passed to your AIU host deck.",
   "action": { "default_popup": "popup.html", "default_title": "AIU Discord Link Catcher" },
   "background": { "service_worker": "background.js" },
   "permissions": ["storage", "tabs", "activeTab", "scripting"],

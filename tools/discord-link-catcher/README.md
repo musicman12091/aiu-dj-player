@@ -1,6 +1,6 @@
 # AIU Discord Link Catcher
 
-A small Chrome extension (Manifest V3, v6.0.3) for the host. While a listening party runs, it watches **one Discord server channel or voice-channel text chat drawer that you choose** and passes any **new** Suno or YouTube link to the AIU host deck's Bot Inbox, with the poster's display name. You still approve or reject every link in the deck.
+A small Chrome extension (Manifest V3, v6.1.0) for the host. While a listening party runs, it watches **one Discord server channel or voice-channel text chat drawer that you choose** and passes any **new** Suno, YouTube or SoundCloud link to the AIU host deck's Bot Inbox, with the poster's display name. You still approve or reject every link in the deck.
 
 ## What it does and does not do
 
@@ -9,7 +9,7 @@ A small Chrome extension (Manifest V3, v6.0.3) for the host. While a listening p
 - **One server channel only.** Arming works on `discord.com/channels/<server>/<channel>` (and `*.discord.com`, including optional 3rd path segment, query, or hash). Direct messages (`/channels/@me`) never match. Changing channel disarms it. If a tab cannot be armed, the popup displays the actual URL and exact reason.
 - **Works on already-open & SPA-routed tabs.** Content scripts match `https://discord.com/*` and `https://*.discord.com/*` (so opening `discord.com/app` and navigating via Discord's SPA works automatically), and opening the popup or pressing Arm auto-injects into pre-existing Discord and AIU Host Deck tabs via `chrome.scripting.executeScript` without needing to reload tabs.
 - **New messages only.** At the moment you press Arm it notes the newest message Snowflake on screen and every link already visible. Only messages with Snowflakes strictly greater than that baseline count, each link once. Scrolling back through history captures nothing.
-- **Suno song links and YouTube video links only.** Captures `suno.com`, `suno.ai`, `youtube.com`, `youtu.be`, and `music.youtube.com` song/video links from either `<a href>` anchors or message text. Playlists, profiles and every other link are ignored.
+- **Suno song links, YouTube video links and SoundCloud track links only.** Captures `suno.com`, `suno.ai`, `youtube.com`, `youtu.be`, and `music.youtube.com` song/video links from either `<a href>` anchors or message text. **v6.1.0:** also `soundcloud.com/<artist>/<track>` (with `www.` / `m.`, and private `/s-<token>` share links), `on.soundcloud.com/<code>` and `soundcloud.app.goo.gl/<code>`; SoundCloud sets (`/<user>/sets/<slug>`), profiles and site pages (`/discover`, `/stream`, `/you`, `/search`, `/upload`, `/settings`) are ignored. Playlists, profiles and every other link are ignored.
 
 ## Where a captured link goes
 

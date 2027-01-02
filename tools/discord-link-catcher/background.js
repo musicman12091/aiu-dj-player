@@ -7,7 +7,7 @@ const DECK_URLS = ['https://musicman12091.github.io/aiu-dj-player/*', 'http://12
 const MAX_HELD = 50;
 // https, or plain http only for a Worker running on this computer (local development and tests).
 const WORKER_URL = /^(?:https:\/\/[^\s/]+|http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)(?:\/|$)/;
-const LINK = /^https:\/\/(?:suno\.com\/(?:song\/[0-9a-f-]{36}|s\/[A-Za-z0-9_-]{4,32})|www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11})$/;
+const LINK = /^https:\/\/(?:suno\.com\/(?:song\/[0-9a-f-]{36}|s\/[A-Za-z0-9_-]{4,32})|www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}|soundcloud\.com\/[a-z0-9_-]{1,120}\/[a-z0-9_-]{1,200}(?:\/s-[A-Za-z0-9]{1,60})?|(?:on\.soundcloud\.com|soundcloud\.app\.goo\.gl)\/[A-Za-z0-9_-]{4,40})$/;
 
 function clean(item) {
   if (!item || typeof item.url !== 'string' || !LINK.test(item.url)) return null;

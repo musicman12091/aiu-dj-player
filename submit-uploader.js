@@ -2,8 +2,8 @@
    Checks the link and the optional audio file as the guest types, previews a chosen file on this
    device only (object URLs are always released), and decides when "Send to DJ" can be pressed.
    Sending itself lives in submit.html (POST /submit on the live Worker, the same request the page
-   has always used). The Worker takes Suno song links only right now, so YouTube links and audio
-   files are labelled "coming soon" and can never reach it. */
+   has always used). The Worker takes Suno song links and SoundCloud track links, so YouTube links
+   and audio files are labelled "coming soon" and can never reach it. */
 (function () {
   'use strict';
 
@@ -16,13 +16,18 @@
     mp3: ['audio/mpeg']
   };
   // What the live Worker accepts today. Flip these only after the Worker and the deck support them.
-  var LIVE = { suno: true, youtube: false, file: false };
+  var LIVE = { suno: true, youtube: false, soundcloud: true, file: false };
   var SOON_YOUTUBE = 'YouTube links coming soon — paste a Suno link for now.';
   var SOON_FILE = 'Audio file uploads coming soon — paste a Suno link for now.';
 
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var SUNO_SHORT_RE = /^[A-Za-z0-9_-]{4,32}$/;
   var YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+  var SC_PAGES = ['discover', 'stream', 'you', 'search', 'upload', 'settings'];
+  var SC_LISTS = ['tracks', 'albums', 'likes', 'reposts', 'followers', 'following', 'popular-tracks', 'toptracks', 'comments'];
+  var SC_TOKEN_RE = /^s-[A-Za-z0-9]{1,60}$/;
+  var SC_SET = 'That\'s a SoundCloud set. Open one track and share that.';
+  var SC_NOT_TRACK = 'That SoundCloud link doesn\'t point to one track.';
 
   function $(id) { return document.getElementById(id); }
 
@@ -60,6 +65,24 @@
       return { ok: false, error: 'That Suno link doesn\'t point to one song.' };
     }
 
+    // SoundCloud: one track (also a private share link), or a short link. Sets and site pages are not one track.
+    if (bare === 'on.soundcloud.com' || bare === 'soundcloud.app.goo.gl') {
+      if (parts.length === 1 && /^[A-Za-z0-9_-]{4,40}$/.test(parts[0])) return { ok: true, kind: 'soundcloud', id: parts[0], url: 'https://' + bare + '/' + parts[0] };
+      return { ok: false, kind: 'soundcloud', error: SC_NOT_TRACK };
+    }
+    if (bare === 'soundcloud.com' || bare === 'm.soundcloud.com') {
+      if (parts.length >= 2 && parts[1].toLowerCase() === 'sets') return { ok: false, kind: 'soundcloud', error: SC_SET };
+      var secret = u.searchParams.get('secret_token') || '';
+      var token = parts.length === 3 ? parts[2] : SC_TOKEN_RE.test(secret) ? secret : '';
+      if (parts.length < 2 || parts.length > 3 || (parts.length === 3 && !SC_TOKEN_RE.test(token)) ||
+          SC_PAGES.indexOf(parts[0].toLowerCase()) !== -1 || SC_LISTS.indexOf(parts[1].toLowerCase()) !== -1 ||
+          !/^[A-Za-z0-9_-]{1,120}$/.test(parts[0]) || !/^[A-Za-z0-9_-]{1,200}$/.test(parts[1])) {
+        return { ok: false, kind: 'soundcloud', error: SC_NOT_TRACK };
+      }
+      var path = parts[0].toLowerCase() + '/' + parts[1].toLowerCase() + (token ? '/' + token : '');
+      return { ok: true, kind: 'soundcloud', id: path.toLowerCase(), url: 'https://soundcloud.com/' + path };
+    }
+
     if (bare === 'youtu.be' || bare === 'youtube.com' || bare === 'm.youtube.com' || bare === 'music.youtube.com') {
       var yt = null;
       if (bare === 'youtu.be') yt = parts[0] || null;
@@ -87,10 +110,14 @@
     return { ok: true, ext: ext, mime: mime, size: size, name: name, warn: warn };
   }
 
-  // Suno first through the page's own link reader (the one sending uses), then YouTube / other.
+  // SoundCloud by its own rules, then Suno through the page's own link reader (the one sending uses), then YouTube / other.
   function checkLink(raw) {
     var s = String(raw == null ? '' : raw).trim();
     if (!s) return { state: 'empty' };
+    var sc = classifyUrl(s);
+    if (sc.kind === 'soundcloud') {
+      return sc.ok && LIVE.soundcloud ? { state: 'soundcloud', url: sc.url } : { state: 'bad', message: sc.error || SC_NOT_TRACK };
+    }
     var g = window.__guest;
     if (g && typeof g.extractLink === 'function') {
       var got = g.extractLink(s);
@@ -141,20 +168,21 @@
     var link = checkLink($('upUrl').value);
     var hasFile = !!(fileCheck && !fileCheck.empty);
     if (hasFile && !LIVE.file) {
-      return link.state === 'suno' ? 'Remove the audio file to send your link. ' + SOON_FILE : SOON_FILE;
+      return link.state === 'suno' || link.state === 'soundcloud' ? 'Remove the audio file to send your link. ' + SOON_FILE : SOON_FILE;
     }
     if (link.state === 'empty') return 'Paste a Suno song link first.';
-    if (link.state === 'suno') return null;
+    if (link.state === 'suno' || link.state === 'soundcloud') return null;
     return link.message;
   }
 
   function refresh() {
     var link = checkLink($('upUrl').value);
-    if (link.state === 'suno') note('upLinkInfo', 'ok', 'Suno song link ✓');
+    var good = link.state === 'suno' ? 'Suno song link ✓' : link.state === 'soundcloud' ? 'SoundCloud track link ✓' : '';
+    if (good) note('upLinkInfo', 'ok', good);
     else if (link.state === 'empty') note('upLinkInfo', null, '');
     else note('upLinkInfo', link.state === 'soon' ? 'notice' : 'error', link.message);
-    if (link.state === 'suno' && fileCheck && !fileCheck.empty && !LIVE.file) {
-      note('upLinkInfo', 'notice', 'Suno song link ✓ — remove the audio file to send it.');
+    if (good && fileCheck && !fileCheck.empty && !LIVE.file) {
+      note('upLinkInfo', 'notice', good + ' — remove the audio file to send it.');
     }
 
     var btn = $('upSend');

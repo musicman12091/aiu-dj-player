@@ -5938,7 +5938,11 @@
       function copyNowPlayingChatLink() {
         const btn = document.getElementById('btnCopyChatLink');
         if (!state.nowPlaying || !btn || btn.disabled) return;
-        const line = AiuSlots.formatNowPlayingChatLine(state.nowPlaying);
+        // A private SoundCloud share link (/s-<token>) is never pasted into chat: title and artist only,
+        // the same way a local file's blob: address is left out.
+        const np = state.nowPlaying;
+        const secretLink = trackTypeOf(np) === 'soundcloud' && /\/s-[a-z0-9]+$/.test(String(np.songUuid || ''));
+        const line = AiuSlots.formatNowPlayingChatLine(secretLink ? Object.assign({}, np, { originalUrl: '', url: '', canonicalUrl: '' }) : np);
         if (!line) return;
         btn.dataset.lastCopied = line;
         copyTextSyncBranch(line);

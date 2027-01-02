@@ -21,7 +21,8 @@
 // POST /remote/ack { ids } (header X-AIU-Host-Key)      → remove remote commands the PC master has run
 //        Every /remote/* route needs the host key: without it the answer is 401 and nothing is read or written.
 // POST /inbox/ingest { items: [{ url, submittedBy, blurb, capturedAt }] } (header X-AIU-Host-Key)
-//        → host-side intake (e.g. the Discord link catcher): Suno + YouTube links straight into the inbox, no cooldown
+//        → host-side intake (e.g. the Discord link catcher): Suno + YouTube + SoundCloud links straight into the inbox, no cooldown
+//        3.8.0: /submit, /unsubmit and /inbox/ingest take SoundCloud track and short links; a set is refused (400 "playlist").
 // POST /account/reset { name } (header X-AIU-Host-Key)  → forget a guest's PIN so they can pick a new one
 // POST /reset { confirm: "reset-all" } (header X-AIU-Host-Key) → DRAFT 3.5.0: empty the saved queue (Pending,
 //        Playlist, Pre-cue, Now Playing, Played, Failed) AND the guest inbox + take-back list. Guest names/PINs stay.
@@ -916,6 +917,7 @@ const SC_SHORT_HOSTS = ['on.soundcloud.com', 'soundcloud.app.goo.gl'];
 const SC_RESERVED = ['discover', 'stream', 'you', 'search', 'upload', 'settings'];
 const SC_LISTS = ['tracks', 'albums', 'likes', 'reposts', 'followers', 'following', 'popular-tracks', 'toptracks', 'comments'];
 const SC_TOKEN = /^s-[A-Za-z0-9]{1,60}$/;
+const SC_SONG_ID = /^sc-[a-z0-9_-]{1,120}\/[a-z0-9_-]{1,200}(?:\/s-[a-z0-9]{1,60})?$/;
 
 // A URL object when the input is on one of the SoundCloud hosts /resolve accepts, else null.
 function soundcloudUrlFrom(raw) {
@@ -1043,6 +1045,13 @@ async function resolveSoundCloud(u, env) {
   if (resolveMemo.size >= RESOLVE_CACHE_MAX) resolveMemo.delete(resolveMemo.keys().next().value);
   resolveMemo.set(memoKey, { at: Date.now(), body: body });
   return { status: 200, body: body };
+}
+
+// One song for /submit and /inbox/ingest: a SoundCloud track or short link goes to the SoundCloud
+// lookup (a set answers 400 'playlist'), anything else to the Suno lookup. Returns { status, body }.
+async function resolveAnySong(input, env, selfOrigin) {
+  const scUrl = soundcloudUrlFrom(input);
+  return scUrl ? resolveSoundCloud(scUrl, env) : resolveSong(input, env, selfOrigin);
 }
 
 // ---------- /stream ----------
@@ -1370,7 +1379,8 @@ async function handleSubmit(request, url, env) {
   const acct = await checkAccount(request, env, name, body.pin);
   if (!acct.ok) return json(acct.body, acct.status);
 
-  const r = await resolveSong(body.url, env, url.origin);
+  // 3.8.0: SoundCloud track and short links are taken too (a set is refused with 400 'playlist').
+  const r = await resolveAnySong(body.url, env, url.origin);
   if (!r.body.ok) return json(r.body, r.status);
   const song = r.body;
 
@@ -1396,6 +1406,10 @@ async function handleSubmit(request, url, env) {
     blurb: blurb || null,
     submittedAt: now
   };
+  if (song.provider === 'soundcloud') {
+    record.trackType = 'soundcloud';
+    record.originalUrl = song.canonicalUrl;
+  }
   try {
     await env.AIU_QUEUE_KV.put(id, JSON.stringify(record), { expirationTtl: SUB_TTL_SECONDS, metadata: { s: song.songUuid } });
   } catch (err) {
@@ -1701,7 +1715,7 @@ async function handleIngest(request, url, env) {
     if (videoId) {
       song = await resolveYouTube(videoId, env);
     } else {
-      const r = await resolveSong(link, env, url.origin);
+      const r = await resolveAnySong(link, env, url.origin);
       if (!r.body.ok) { no(r.body.error); continue; }
       song = r.body;
     }
@@ -1726,6 +1740,7 @@ async function handleIngest(request, url, env) {
       record.trackType = 'youtube';
       record.youtubeId = videoId;
     }
+    if (song.provider === 'soundcloud') record.trackType = 'soundcloud';
     if (captured > 0 && captured < 8640000000000000) record.capturedAt = Math.round(captured);
     try {
       await env.AIU_QUEUE_KV.put(id, JSON.stringify(record), { expirationTtl: SUB_TTL_SECONDS, metadata: { s: song.songUuid } });
@@ -1908,7 +1923,8 @@ async function handleUnsubmit(request, env) {
   if (!acct.ok) return json(acct.body, acct.status);
   const owner = acct.owner;
 
-  const songUuid = typeof body.songUuid === 'string' && UUID_FULL.test(body.songUuid) ? body.songUuid.toLowerCase() : '';
+  // A Suno song ID, or (3.8.0) a SoundCloud track ID as /submit returned it.
+  const songUuid = typeof body.songUuid === 'string' && (UUID_FULL.test(body.songUuid) || SC_SONG_ID.test(body.songUuid)) ? body.songUuid.toLowerCase() : '';
   const subId = typeof body.subId === 'string' && body.subId.indexOf(SUB_PREFIX) === 0 && body.subId.length <= 64 ? body.subId : '';
   if (!songUuid && !subId) return json({ ok: false, error: 'missing_song' }, 400);
 

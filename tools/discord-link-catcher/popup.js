@@ -93,7 +93,7 @@ function show(s) {
     $('hint').textContent = 'Watching ' + s.armedPath + '. Only messages posted after you pressed Arm count. Leaving the channel disarms.';
   } else if (onChannel) {
     $('state').textContent = 'Ready · not armed';
-    $('hint').textContent = 'Channel ' + s.channel + ' ready. Arm to pass new Suno and YouTube links from this channel (including voice-channel side chat) to your host deck.';
+    $('hint').textContent = 'Channel ' + s.channel + ' ready. Arm to pass new Suno, YouTube and SoundCloud links from this channel (including voice-channel side chat) to your host deck.';
   } else if (s && s.page === 'discord') {
     $('state').textContent = 'Not a server channel';
     $('hint').textContent = shownUrl + ' — ' + (s.reason || 'Arming works only on discord.com/channels/<server>/<channel>.');

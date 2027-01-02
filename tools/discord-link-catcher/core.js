@@ -10,6 +10,9 @@
   const MSG_ATTR = /^chat-messages(?:___(?:chat-messages-)?|-)(?:(\d{15,22})-)?(\d{15,22})$/;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+  const SC_RESERVED = ['discover', 'stream', 'you', 'search', 'upload', 'settings'];
+  const SC_LISTS = ['tracks', 'albums', 'likes', 'reposts', 'followers', 'following', 'popular-tracks', 'toptracks', 'comments'];
+  const SC_SHARE = /^s-[A-Za-z0-9]{1,60}$/;
   const FORMAT_CHARS = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
   const TEXT_URL = /(?:^|[\s<(\["'])https?:\/\/[^\s<>()"'\]]+/gi;
   const LEAD_DELIM = /^[\s<(\["']+/;
@@ -80,12 +83,31 @@
     return String((BigInt(Math.max(0, Math.round(ms) - 1420070400000)) << 22n));
   }
 
-  // A Suno song link or a YouTube video link in one canonical form; anything else is null.
+  // soundcloud.com/<artist>/<track>[/s-<token>] in one canonical form (tracking parameters dropped, the
+  // secret token of a private share link kept as written). Sets, profiles and site pages are null.
+  function soundcloudLink(u) {
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts.length < 2 || parts.length > 3) return null;
+    if (SC_RESERVED.includes(parts[0].toLowerCase()) || parts[1].toLowerCase() === 'sets' || SC_LISTS.includes(parts[1].toLowerCase())) return null;
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(parts[0]) || !/^[A-Za-z0-9_-]{1,200}$/.test(parts[1])) return null;
+    const secret = u.searchParams.get('secret_token') || '';
+    const share = parts.length === 3 ? parts[2] : SC_SHARE.test(secret) ? secret : '';
+    if (parts.length === 3 && !SC_SHARE.test(share)) return null;
+    return 'https://soundcloud.com/' + parts[0].toLowerCase() + '/' + parts[1].toLowerCase() + (share ? '/' + share : '');
+  }
+
+  // A Suno song link, a YouTube video link or a SoundCloud track link in one canonical form; anything else is null.
   function musicLink(href) {
     let u;
     try { u = new URL(String(href || '')); } catch (err) { return null; }
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-    const host = u.hostname.toLowerCase().replace(/^(www|m|music|app)\./, '');
+    const full = u.hostname.toLowerCase();
+    if (full === 'soundcloud.com' || full === 'www.soundcloud.com' || full === 'm.soundcloud.com') return soundcloudLink(u);
+    if (full === 'on.soundcloud.com' || full === 'soundcloud.app.goo.gl') {
+      const m = u.pathname.match(/^\/([A-Za-z0-9_-]{4,40})\/?$/);
+      return m ? 'https://' + full + '/' + m[1] : null;
+    }
+    const host = full.replace(/^(www|m|music|app)\./, '');
     if (host === 'suno.com' || host === 'suno.ai') {
       let m = u.pathname.match(/^\/(?:song|embed)\/([0-9a-f-]{36})\/?$/i);
       if (m && UUID.test(m[1])) return 'https://suno.com/song/' + m[1].toLowerCase();
