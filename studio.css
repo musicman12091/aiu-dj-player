@@ -1,0 +1,58 @@
+@font-face{font-family:Inter;src:url(Inter_400Regular.woff);font-weight:400 549;font-display:swap}
+@font-face{font-family:Inter;src:url(Inter_700Bold.woff);font-weight:550 950;font-display:swap}
+@font-face{font-family:Poster;src:url(BarlowCondensed_700Bold_Italic.woff);font-display:swap}
+@font-face{font-family:Mono;src:url(DMMono_400Regular.woff);font-display:swap}
+:root{--edge:#34313f;--fg:#faf8ff;--secondary:#c2bccf;--dim:#aaa4ba;--accent:#f74b6a;--lilac:#baabff;--slab:#14131c;--field:#0d0d14;--b-panel:#191821;--b-line:var(--edge);--b-muted:var(--secondary)}
+body.broadcast-page{color:var(--fg);font-family:Inter,Arial,sans-serif;color-scheme:dark}
+.broadcast-page .brand-mark{display:grid;place-items:center;background:#c41b40;color:white;border:0;border-radius:4px;box-shadow:none;font:normal 28px/1 Poster;letter-spacing:-.5px;width:49px;height:40px;clip-path:polygon(12% 0,100% 0,88% 100%,0 100%);padding:0}
+body.stage-page{background:black}
+.broadcast-page .stage-canvas{background:linear-gradient(95deg,#100c19da,#100e18f5 60%),url(assets/castle-ice.webp) center/cover}
+.broadcast-page :is(.stage-art,.stage-next img,.playlist-row-public img)[src$="icons/icon-512.png"]{content:url(assets/castle-ice.webp);object-fit:cover;object-position:64% 50%}
+.broadcast-page .stage-art,.broadcast-page .stage-next img{border-radius:1.3cqh}
+.stage-info{background:none}
+.stage-header{gap:1.3cqw;border-bottom:1px solid #b62d50;letter-spacing:.12em}
+.stage-header .status{color:#ffb5c6;font-family:Mono}
+.stage-info .eyebrow,.stage-rail h2{color:var(--lilac)}
+.stage-info .artist{color:#eddefc}
+.stage-lyrics{padding-left:1.2em}
+.stage-main,.stage-main.has-video{grid-template-rows:minmax(0,1fr)}
+.stage-art{min-width:0;min-height:0}
+.stage-next{grid-template-columns:repeat(auto-fit,minmax(17%,1fr));gap:1cqw}
+.stage-next article{border-radius:1cqh;min-width:0;grid-template-columns:minmax(0,min(29%,8cqh)) minmax(0,1fr);gap:.85cqw;background:#1d1929}
+.stage-next article>div{min-width:0}
+.stage-next b{font-size:2.2cqh}
+.stage-next small{font-size:1.9cqh}
+.stage-header .brand-mark{width:6.3cqh;height:5.2cqh;font-size:3.7cqh}
+@media(orientation:landscape),(min-width:701px){
+ .stage-canvas{padding:min(2vw,3.55vh) min(3.5vw,6.22vh);grid-template-rows:10% minmax(0,1fr) 20%;gap:4%}
+ .stage-info .eyebrow,.stage-rail h2{font-size:1.9cqh;letter-spacing:.18em}
+ .stage-info h1{font-size:7.5cqh;letter-spacing:-.04em;flex-shrink:0;margin:.25em 0 .1em}
+ .stage-info .artist{font-size:3.5cqh;flex-shrink:0;margin-bottom:.7em}
+ .stage-info .stage-lyrics{font-size:3.1cqh}
+ .stage-main .stage-art{height:100%;width:auto;max-width:100%;max-height:100%;object-fit:contain}
+ .stage-rail{padding-top:1.8cqh}
+ .stage-rail h2{margin-bottom:1.5cqh}
+}
+@media(orientation:portrait) and (max-width:700px){
+ .stage-main,.stage-main.has-video{grid-template-rows:auto minmax(0,1fr)}
+ .stage-header{letter-spacing:0;font-size:3vw;gap:2vw}
+ .stage-header .brand-mark{width:10vw;height:8vw;font-size:5vw}
+ .stage-next{grid-template-columns:1fr}
+ .stage-next article{grid-template-columns:10vw minmax(0,1fr);gap:3vw}
+ .stage-next b{font-size:3.7vw}.stage-next small{font-size:3vw}
+ .stage-art{height:26dvh}
+}
+body.broadcast-page:not(.stage-page){min-height:100vh;background:linear-gradient(180deg,#110b19bd,#0e0d15 75%),url(assets/castle-ice.webp) fixed center/cover}
+.broadcast-head{background:#110f18;border-color:#7b2640}
+.playlist-row-public,.broadcast-button{border-radius:9px}
+.playlist-row-public img{border-radius:6px}
+.playlist-wrap h2{color:#d1c5ff;text-transform:uppercase;font-size:14px;letter-spacing:.12em}
+.stage-lyrics:empty{display:none}
+.stage-info:has(.stage-lyrics:empty){justify-content:center}
+.stage-next{counter-reset:tracks}
+.stage-next article{counter-increment:tracks}
+.stage-next article:has(img[src$="icons/icon-512.png"]){grid-template-columns:auto minmax(0,1fr);padding:.8cqw}
+.stage-next img[src$="icons/icon-512.png"]{display:none}
+.stage-next article:has(img[src$="icons/icon-512.png"]):before{content:counter(tracks,decimal-leading-zero);font:4cqh/1 Poster;color:var(--lilac);border-right:1px solid #514461;padding:0 1cqw 0 .2cqw}
+.stage-next article:first-child{border-color:#97364f;background:#2e1725}
+.stage-next article:first-child:before{color:#ffa6bb}

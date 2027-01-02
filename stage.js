@@ -101,13 +101,13 @@ function render(s) {
   const t=s.nowPlaying, track=t?.id||'';
   setText(titleEl, t?.title||'No track loaded');
   setText(artistEl, t?.artist||'');
-  const cover=B.cover(t); if (cover!==lastArt) {lastArt=cover;image(cover,art)}
+  const cover=B.cover(t)||window.Rehearsal?.cover(t)||''; if (cover!==lastArt) {lastArt=cover;image(cover,art)}
   syncStageYt(s);
   const rawLyrics=s.lyrics?.text?.trim()||'', words=rawLyrics||'Instrumental';
   hasRealLyrics=rawLyrics.length>0;
   if(words!==lastLyrics||track!==lastTrack){setText(lyrics,words);lastLyrics=words;lastTrack=track;lyricFontPx=0;if(lyrics.scrollTop!==0)lyrics.scrollTop=0}
   const next=s.upNext.slice(0,5), signature=JSON.stringify(next);
-  if(signature!==lastQueue){lastQueue=signature;rail.replaceChildren(); for(const row of next){const item=document.createElement('article'), img=document.createElement('img'), text=document.createElement('div'), title=document.createElement('b'), artist=document.createElement('small');img.alt='';image(B.cover(row),img);title.textContent=row.title;artist.textContent=row.artist||'Link pending';text.append(title,artist);item.append(img,text);rail.append(item)}if(!next.length){let p=document.createElement('p');p.className='stage-empty';p.textContent='No tracks queued';rail.append(p)}}
+  if(signature!==lastQueue){lastQueue=signature;rail.replaceChildren(); for(const row of next){const item=document.createElement('article'), img=document.createElement('img'), text=document.createElement('div'), title=document.createElement('b'), artist=document.createElement('small');img.alt='';image(B.cover(row)||window.Rehearsal?.cover(row),img);title.textContent=row.title;artist.textContent=row.artist||'Link pending';text.append(title,artist);item.append(img,text);rail.append(item)}if(!next.length){let p=document.createElement('p');p.className='stage-empty';p.textContent='No tracks queued';rail.append(p)}}
   tick();
 }
 function tick(){
@@ -117,7 +117,7 @@ function tick(){
   }
   if(!snapshot)return;
   const clock=snapshot.clock||{}, fresh=Date.now()-snapshot.issuedAt<5000;
-  setText(statusEl, !fresh?'HOST CONNECTION LOST':snapshot.nowPlaying?(clock.running?(clock.estimated?'ON AIR · TIMED':'NOW PLAYING'):'PAUSED / CUED'):'AWAITING HOST');
+  setText(statusEl, !fresh?'HOST CONNECTION LOST':B.rehearsal?'REHEARSAL':snapshot.nowPlaying?(clock.running?(clock.estimated?'ON AIR · TIMED':'NOW PLAYING'):'PAUSED / CUED'):'AWAITING HOST');
   if(!fresh||!snapshot.nowPlaying)return;
   const settings=snapshot.lyrics||{}, speed=Number(settings.pace)||0;
   if(!hasRealLyrics||speed<=0){if(lyrics.scrollTop!==0)lyrics.scrollTop=0;return;}

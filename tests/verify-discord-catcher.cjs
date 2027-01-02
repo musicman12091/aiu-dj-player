@@ -66,7 +66,7 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
   const WORKER = 'http://127.0.0.1:' + shim.address().port;
 
   const ctx = await chromium.launchPersistentContext('', {
-    channel: 'chromium', headless: true, viewport: { width: 1280, height: 800 },
+    ...(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chromium' }), headless: true, viewport: { width: 1280, height: 800 },
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-extensions-except=' + EXT, '--load-extension=' + EXT]
   });
   try {
@@ -174,6 +174,7 @@ const voiceStageAndDrawerPage = (voiceChan, holdIdle) => '<!doctype html><title>
     ok('no network activity from the Discord tab, no Worker writes');
 
     // ---- approving in the deck uses the captured name
+    await deck.locator('[data-view=inbox]').click();
     await deck.locator('.v6-inbox-row').filter({ hasText: 'Suno song' }).getByRole('button', { name: 'Approve' }).click();
     await until(deck, () => window.__aiuDeck.getState().tracks.length === 1);
     const added = await deck.evaluate(() => window.__aiuDeck.getState().tracks[0]);

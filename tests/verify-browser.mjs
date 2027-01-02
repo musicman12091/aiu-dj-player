@@ -493,8 +493,8 @@ async function deckScenario(vp) {
 
   // (b) v5.0 broadcast header + (f) contrast on every tab
   const hdrCheck = await evaluate('(() => { const h1 = document.querySelector("header h1"); const sub = document.querySelector("header .deck-brand-sub"); const onAir = document.getElementById("onAirPill"); const pill = document.getElementById("btnCopyList"); return { h1: h1 && h1.textContent.trim(), sub: sub && sub.textContent.trim(), onAir: onAir && onAir.textContent.trim(), hasCopyList: !!pill }; })()');
-  check(G, 'b v6.0 header shows AI: UNDERGROUND + BROADCAST CONTROL + ON AIR + Copy List',
-    hdrCheck.h1 === 'AI: UNDERGROUND' && hdrCheck.sub === 'BROADCAST CONTROL' && /ON AIR/i.test(hdrCheck.onAir || '') && hdrCheck.hasCopyList, hdrCheck);
+  check(G, 'b Eclipse shows Afterparty + AI: Underground + deck status + Copy List',
+    hdrCheck.h1 === 'Afterparty' && hdrCheck.sub === 'AI: Underground' && /^(Cued|Standby)$/.test(hdrCheck.onAir || '') && hdrCheck.hasCopyList, hdrCheck);
   const contrast = [];
   contrast.push(await evaluate('window.__probe.contrast()'));
   await evaluate('window.scrollTo(0, 0)');
@@ -797,7 +797,7 @@ async function v5AfterpartyScenario(vp) {
   await sleep(250);
   const dupStatus = await evaluate('document.getElementById("statusText").textContent');
 
-  const afterPaste = await evaluate('(() => { const s = window.__aiuDeck.getState(); const covers = [...document.querySelectorAll(".cover-art")].map((el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); const img = el.querySelector("img"); return { w: Math.round(r.width), h: Math.round(r.height), shrink: cs.flexShrink, src: img ? img.getAttribute("src") : null, fit: img ? getComputedStyle(img).objectFit : "fallback" }; }); const runtimes = [document.getElementById("npRuntime").textContent.trim(), document.getElementById("preCueRuntime").textContent.trim(), ...[...document.querySelectorAll(".track-runtime")].map((e) => e.textContent.trim())]; return { queuedCount: s.tracks.filter((t) => t.status === "queued").length, failedCount: s.tracks.filter((t) => t.status === "failed").length, totalRuntime: document.getElementById("playlistTotalRuntime").textContent.trim(), runtimes, hasNaN: runtimes.some((r) => /NaN/i.test(r)) || /NaN/i.test(document.getElementById("playlistTotalRuntime").textContent), covers, shortCoverBad: covers.some((c) => c.src && /image_short-/i.test(c.src)), hasSunoCover: covers.some((c) => c.src && c.src.includes("cdn2.suno.ai/image_33333333-")), hasYtCover: covers.some((c) => c.src && c.src.includes("i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")), allSquare: covers.length >= 3 && covers.every((c) => c.w > 0 && c.w === c.h && c.shrink === "0") }; })()');
+  const afterPaste = await evaluate('(() => { const s = window.__aiuDeck.getState(); const covers = [...document.querySelectorAll(".cover-art")].filter(el => el.id !== "npCoverWrap" || s.nowPlaying).map((el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); const img = el.querySelector("img"); return { w: Math.round(r.width), h: Math.round(r.height), shrink: cs.flexShrink, src: img ? img.getAttribute("src") : null, fit: img ? getComputedStyle(img).objectFit : "fallback" }; }); const runtimes = [document.getElementById("npRuntime").textContent.trim(), document.getElementById("preCueRuntime").textContent.trim(), ...[...document.querySelectorAll(".track-runtime")].map((e) => e.textContent.trim())]; return { queuedCount: s.tracks.filter((t) => t.status === "queued").length, failedCount: s.tracks.filter((t) => t.status === "failed").length, totalRuntime: document.getElementById("playlistTotalRuntime").textContent.trim(), runtimes, hasNaN: runtimes.some((r) => /NaN/i.test(r)) || /NaN/i.test(document.getElementById("playlistTotalRuntime").textContent), covers, shortCoverBad: covers.some((c) => c.src && /image_short-/i.test(c.src)), hasSunoCover: covers.some((c) => c.src && c.src.includes("cdn2.suno.ai/image_33333333-")), hasYtCover: covers.some((c) => c.src && c.src.includes("i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")), allSquare: covers.length >= 3 && covers.every((c) => c.w > 0 && c.w === c.h && c.shrink === "0") }; })()');
   check(G, 'c noisy Discord paste (deduped) + .mp3 drop adds directly to Active Playlist; 1:1 cover art (no shortId image), M:SS & M:SS+ runtimes (0 NaN), /resolve timeout survived, duplicate warned',
     afterPaste.queuedCount === 3 && afterPaste.failedCount === 1 && !afterPaste.hasNaN && /\d+:\d{2}\+/.test(afterPaste.totalRuntime) &&
     afterPaste.allSquare && !afterPaste.shortCoverBad && afterPaste.hasSunoCover && afterPaste.hasYtCover && /Already/i.test(dupStatus),
@@ -1034,36 +1034,36 @@ async function v51KintsugiScenario(vp) {
   await sleep(600);
   await installProbes();
 
-  // (1) Verify CSS texture loads (HTTP 200, relative ./assets/castle-ice.webp), zero backdrop-filter, pointer-events:none on decorative SVGs
+  // (1) Verify CSS texture loads (HTTP 200, relative ./assets/eclipse.webp), zero backdrop-filter, pointer-events:none on decorative SVGs
   const visualAudit = await evaluate(`(async () => {
     const bodyStyle = getComputedStyle(document.body);
     const hdrStyle = getComputedStyle(document.querySelector('header'));
-    const bgImg = bodyStyle.backgroundImage || '';
-    const texRes = await fetch('./assets/castle-ice.webp');
+    const bgImg = getComputedStyle(document.getElementById('iframePlaceholder')).backgroundImage || '';
+    const texRes = await fetch('./assets/eclipse.webp');
     const svgs = [...document.querySelectorAll('svg.kintsugi-corner')];
     const svgBad = svgs.filter((s) => getComputedStyle(s).pointerEvents !== 'none' || s.getAttribute('aria-hidden') !== 'true');
     const copyIdleDisabled = document.getElementById('btnCopyChatLink').disabled;
     const swText = await (await fetch('./sw.js')).text();
     const badSub = (s) => s.includes('"/assets/') || s.includes("'/assets/") || s.includes('(/assets/'); const hasLeadingAssets = badSub(swText) || badSub(document.documentElement.innerHTML);
     return {
-      bgHasCastle: bgImg.includes('castle-ice.webp'),
+      bgHasEclipse: bgImg.includes('eclipse.webp'),
       texStatus: texRes.status,
       texType: texRes.headers.get('content-type') || '',
       hdrBackdrop: hdrStyle.backdropFilter || hdrStyle.webkitBackdropFilter || 'none',
       svgCount: svgs.length,
       svgBadCount: svgBad.length,
       copyIdleDisabled,
-      swHasV16: swText.includes("const CACHE = 'aiu-deck-shell-v16';"),
-      swHasTex: swText.includes('./assets/castle-ice.webp'),
+      swHasV17: swText.includes("const CACHE = 'aiu-deck-shell-v17';"),
+      swHasTex: swText.includes('./assets/eclipse.webp'),
       hasLeadingAssets
     };
   })()`);
-  check(G, 'v1 castle backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v16, 0 leading /assets/',
-    visualAudit.bgHasCastle && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
+  check(G, 'v1 Eclipse backdrop 200 OK, zero backdrop-filter, pointer-events:none on all kintsugi SVGs, sw v17, 0 leading /assets/',
+    visualAudit.bgHasEclipse && visualAudit.texStatus === 200 && visualAudit.hdrBackdrop === 'none' &&
     visualAudit.svgCount >= 12 && visualAudit.svgBadCount === 0 && visualAudit.copyIdleDisabled === true &&
-    visualAudit.swHasV16 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
+    visualAudit.swHasV17 && visualAudit.swHasTex && !visualAudit.hasLeadingAssets, visualAudit);
 
-  // (1b) v6.1.2 (cache v16 since v6.1.3): the service worker controls the deck and serves a real navigation network-first (no stale cached shell).
+  // (1b) v6.1.2 (cache v17 since v6.1.3): the service worker controls the deck and serves a real navigation network-first (no stale cached shell).
   // This harness normally bypasses the service worker so its network mocks see every request. For this one
   // check the bypass is lifted: the deck is loaded through the worker, then an iframe navigation is made inside
   // its scope. workerStart > 0 means the worker's fetch handler answered the navigation. The deck entry in the
@@ -1090,7 +1090,7 @@ async function v51KintsugiScenario(vp) {
     } catch (e) { title = 'ERR ' + e.message; }
     frame.remove();
     const names = await caches.keys();
-    const cache = await caches.open('aiu-deck-shell-v16');
+    const cache = await caches.open('aiu-deck-shell-v17');
     const liveText = await (await fetch('./index.html', { cache: 'no-store' })).text();
     let cachedText = '';
     for (let i = 0; i < 20; i++) {
@@ -1118,11 +1118,12 @@ async function v51KintsugiScenario(vp) {
   await navigate(BASE + 'index.html');
   await sleep(600);
   await installProbes();
-  check(G, 'v1b sw v16 active + controlling, deck and iframe navigations answered by the worker network-first, only the v16 shell cached and it matches the live deck',
+  check(G, 'v1b sw v17 active + controlling, deck and iframe navigations answered by the worker network-first, only the v17 shell cached and it matches the live deck',
     swNav.active && swNav.controlled && swNav.deckViaWorker && swNav.deckBooted && swNav.frameLoaded && swNav.frameTitle === 'seed' && swNav.viaWorker &&
-    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v16' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
+    swNav.shells.length === 1 && swNav.shells[0] === 'aiu-deck-shell-v17' && swNav.cachedDeckIsLive && swNav.cachedDeckIsV15 && !swNav.seedCached, swNav);
 
   // (1c) v6.1.2: Unpublished Vault Shield toggle defaults ON, persists OFF/ON in aiu_suno_public_only_v1, deck is tagged v15.
+  await click('[data-view="party"]');
   const shield = await evaluate(`(async () => {
     const b = document.getElementById('btnPublicOnlySuno');
     const snap = () => ({ pressed: b.getAttribute('aria-pressed'), state: b.dataset.state, text: b.textContent.trim(), stored: localStorage.getItem('aiu_suno_public_only_v1'), api: window.__aiuDeck.publicOnlySuno(), color: getComputedStyle(b).color, bg: getComputedStyle(b).backgroundColor });
@@ -1154,8 +1155,10 @@ async function v51KintsugiScenario(vp) {
 
   // (2) Test SEND TO SUNO PLAYLIST empty guard when 0 played tracks
   await evaluate('document.getElementById("historyDrawer").open = true; true');
+  await click('[data-view=queue]');
   await click('#tabPlayed');
   await sleep(150);
+  await click('[data-view=party]');
   await click('#btnSendSunoPlaylist');
   await sleep(150);
   const emptyGuardToast = await evaluate('document.getElementById("deckToast").textContent.trim()');
@@ -1252,9 +1255,11 @@ async function v51KintsugiScenario(vp) {
   // Wait out the 1.5s Suno button cooldown from v2, then test Played Drawer: EXPORT SETLIST + SEND TO SUNO PLAYLIST sync fallback
   await sleep(1600);
   await evaluate('document.getElementById("historyDrawer").open = true; true');
+  await click('[data-view=queue]');
   await click('#tabPlayed');
   await sleep(150);
   const drawerContrast = await evaluate('window.__probe.contrast()');
+  await click('[data-view=party]');
   await click('#btnExportSetlist');
   await sleep(150);
   const exportRes = await evaluate(`(() => {
@@ -1264,6 +1269,7 @@ async function v51KintsugiScenario(vp) {
   check(G, 'v5 EXPORT SETLIST copies Discord setlist + flashes COPIED ✓',
     exportRes.text === 'COPIED ✓' && exportRes.isCopied && exportRes.lastCopied.includes(sunoUuid), exportRes);
 
+  await click('[data-view=party]');
   await click('#btnSendSunoPlaylist');
   await sleep(150);
   const fallbackToast = await evaluate('document.getElementById("deckToast").textContent.trim()');
@@ -1291,12 +1297,14 @@ async function v51KintsugiScenario(vp) {
 
   // Clear played (tap twice) keeps partyPlaylist intact until #btnClearPartyPlaylist clears it; confirmed Reset + reload stays disabled
   await evaluate('document.getElementById("historyDrawer").open = true; true');
+  await click('[data-view=queue]');
   await click('#tabPlayed');
   await click('#btnClearPlayed');
   await click('#btnClearPlayed');
   await sleep(150);
   const keptAfterClearPlayed = await evaluate('({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, party: window.__aiuDeck.partyPlaylist().length, disabled: document.getElementById("btnExportSetlist").disabled })');
   await evaluate('document.getElementById("historyDrawer").open = false; true');
+  await click('[data-view=party]');
   await click('#btnClearPartyPlaylist');
   await sleep(150);
   const expCleared = await evaluate('(() => ({ played: window.__aiuDeck.getState().tracks.filter((t) => t.status === "played").length, party: window.__aiuDeck.partyPlaylist().length, disabled: document.getElementById("btnClearPlayed") && document.getElementById("btnExportSetlist").disabled }))()');

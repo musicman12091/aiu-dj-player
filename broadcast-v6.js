@@ -1,7 +1,10 @@
 /* Shared, read-only broadcast protocol. No audio, host credentials or inbox data. */
 (function (root) {
   'use strict';
-  const CHANNEL = 'aiu_broadcast_v6', KEY = CHANNEL + ':snapshot';
+  // Explicit, unambiguous opt-in. Never mix sample snapshots with a live stage.
+  const flags = typeof location !== 'undefined' ? new URLSearchParams(location.search).getAll('rehearsal') : [];
+  const rehearsal = flags.length === 1 && flags[0] === '1';
+  const CHANNEL = rehearsal ? 'aiu_broadcast_v6_rehearsal' : 'aiu_broadcast_v6', KEY = CHANNEL + ':snapshot';
   const DEFAULT_WORKER = 'https://aiu-dj-worker.musicman12091.workers.dev';
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const short = /^short-([a-z0-9_-]{4,32})$/i;
@@ -90,6 +93,7 @@
   // `shared` is for the public playlist poll: no forced no-cache request headers, so Cloudflare's edge
   // (and the browser, for 10 s) may answer GET /queue without waking the Worker.
   async function request(base,path,key,body,shared) {
+    if (rehearsal && (key || body !== undefined)) throw Error('Rehearsal cannot publish');
     const controller = new AbortController(), timer = setTimeout(()=>controller.abort(),10000);
     try {
       const headers = {}; if (key) headers['X-AIU-Host-Key']=key;
@@ -98,7 +102,7 @@
       const data = await r.json(); if (!r.ok || data.ok===false) throw Error(data.error || 'HTTP '+r.status); return data;
     } finally { clearTimeout(timer); }
   }
-  const api={CHANNEL,KEY,DEFAULT_WORKER,uuid,project,queue,snapshot,workerPayload,publicView,channel,read,listen,startTicker,workerBase,request,songLink,cover,url};
+  const api={rehearsal,CHANNEL,KEY,DEFAULT_WORKER,uuid,project,queue,snapshot,workerPayload,publicView,channel,read,listen,startTicker,workerBase,request,songLink,cover,url};
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.AiuBroadcast=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

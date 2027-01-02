@@ -30,15 +30,15 @@ const passed = [];
 const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
 (async () => {
-  // ---- Static & repo guard: 0 diffs in tools/discord-link-catcher/ and worker/, sw.js v16, 0 backdrop-filter
-  const catcherWorkerDiff = execFileSync('git', ['diff', '4ae3da1', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
+  // ---- Static & repo guard: 0 diffs in tools/discord-link-catcher/ and worker/, sw.js v17, 0 backdrop-filter
+  const catcherWorkerDiff = execFileSync('git', ['diff', '5d6f65c', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
   const catcherWorkerStatus = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
-  assert.equal(catcherWorkerDiff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 4ae3da1');
+  assert.equal(catcherWorkerDiff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 5d6f65c');
   assert.equal(catcherWorkerStatus, '', 'tools/discord-link-catcher/ and worker/ must have 0 untracked/dirty files');
-  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v16';/);
+  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v17';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/discord-link-catcher/ and worker/, sw.js v16, 0 backdrop-filter blur');
+  ok('0 diffs in tools/discord-link-catcher/ and worker/, sw.js v17, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
@@ -94,6 +94,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     });
 
     const host = await ctx.newPage();
+    const view = name => host.locator('button[data-view=' + name + ']').click();
     await host.goto(BASE);
     await host.waitForFunction(() => !!window.__aiuDeck);
     const state = () => host.evaluate(() => window.__aiuDeck.getState());
@@ -107,6 +108,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.equal(st.tracks[0].trackType, 'placeholder');
     assert.equal(st.preCue.id, st.tracks[0].id, 'first row is the pre-cue, title card included');
     assert.equal(await host.locator('#v6CueWrap').isHidden(), true, 'title cards use the deck Link editor, not the v6 inline editor');
+    await host.locator('#openLink').click();
     await host.locator('#cueLink input').fill('https://suno.com/song/' + D);
     await host.locator('#cueLink button').click();
     await host.waitForFunction((d) => window.__aiuDeck.getState().tracks[0].songUuid === d, D);
@@ -116,6 +118,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
     // ---- inline edit on a linked row
     const rowB = host.locator('.playlist-row').filter({ hasText: 'Track 2222' }).first();
+    await rowB.locator('.row-link').click();
     await rowB.getByRole('textbox', { name: /^Title for/ }).fill('Host renamed');
     await rowB.getByRole('textbox', { name: /^Title for/ }).press('Tab');
     await host.waitForFunction((b) => window.__aiuDeck.getState().tracks.find((t) => t.songUuid === b).title === 'Host renamed', B2);
@@ -164,6 +167,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     // v6.1.3: the repeat of the same song is tossed and counted; a link that is not one song is not a request at all.
     assert.equal((await host.locator('#hygieneTossCount').textContent()).trim(), 'Tossed: 1');
     assert.equal(await host.locator('#v6InboxStatus').textContent(), 'Tossed duplicate from Discord: already waiting in Bot Inbox — YouTube · capture0001');
+    await view('inbox');
     await host.locator('#v6InboxList').getByRole('button', { name: 'Approve' }).click();
     await host.waitForFunction(() => window.__aiuDeck.getState().tracks.some((t) => t.songUuid === 'yt-capture0001'));
     st = await state();
@@ -190,6 +194,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.equal(await host.locator('#v6Lyrics').inputValue(), lyricsFor(D), 'the editorial box shows what the stage shows');
     assert.notEqual((await state()).tracks.find((t) => t.songUuid === D).hostLyricsOverride, true);
     // a manual edit wins and locks auto-lyrics out for this track
+    await view('editor');
     await host.locator('#v6Title').fill('Live title override');
     await host.locator('#v6Lyrics').fill('Line one\nLine two\nLine three');
     await host.locator('#v6Apply').click();
@@ -217,6 +222,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     ok('stage sync, auto-lyrics then manual override, 16:9 desktop and readable portrait');
 
     // ---- connect: a rejected key must not go live, must not be stored, must not start polling
+    await view('share');
     await host.locator('#v6Key').fill('wrong-key');
     await host.locator('#v6Connect').click();
     await host.waitForFunction(() => /Not published/.test(document.querySelector('#v6LiveStatus').textContent));
@@ -243,6 +249,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await host.waitForFunction(() => /pending/.test(document.querySelector('#v6InboxStatus').textContent));
     const intake = await W.call('/inbox/ingest', { items: [{ url: 'https://youtu.be/ingest00001', submittedBy: 'Erin', blurb: 'from discord' }, { url: 'https://suno.com/song/ffffffff-ffff-4fff-8fff-ffffffffffff', submittedBy: 'Frank' }] }, KEY);
     assert.equal(intake.body.accepted.length, 2);
+    await view('inbox');
     await host.locator('#v6RefreshInbox').click();
     await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('A YouTube title'));
     assert.match(await host.locator('#v6InboxList').innerText(), /A YouTube title[\s\S]*Some Channel · Erin[\s\S]*Track ffff[\s\S]*Frank/);
@@ -307,6 +314,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     // ---- YouTube frame rules
     await host.bringToFront();
     const yt = host.locator('.playlist-row').filter({ hasText: 'YouTube' }).first();
+    await view('queue');
     await yt.getByRole('button', { name: 'Play Now' }).click();
     await host.waitForFunction(() => document.querySelector('#youtubeEmbedFrame').src.includes('enablejsapi=1'));
     assert.equal(await frameSrc('sunoEmbedFrame'), 'about:blank', 'switching source blanks the Suno frame');
@@ -353,6 +361,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     ok('Reset blanks players, clears partyPlaylist, and publishes the empty set');
 
     // ---- v6.1.0 Live-DJ Playlist Maker: 0 historical Played dump on load (200 old Played rows) + manual + Playlist backfill
+    await view('share');
     await host.locator('#v6Connect').click(); // disconnect so local playlist maker tests don't spam publish timers
     await host.evaluate(() => {
       const hist = Array.from({ length: 200 }, (_, i) => {
@@ -399,6 +408,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await firstBackfillBtn.click(); // duplicate manual click must dedup
     assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '1');
     assert.equal(await host.evaluate(() => window.__aiuDeck.partyPlaylist()[0].songUuid), '50000000-0000-4000-8000-000000000199');
+    await view('party');
     await host.locator('#btnClearPartyPlaylist').click();
     assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '0');
     assert.equal(await host.evaluate(() => localStorage.getItem('aiu_party_playlist_v1')), null);
@@ -441,6 +451,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT]);
 
     // Toggle Auto-Add Played OFF: stopping C moves C -> Played without auto-appending
+    await view('party');
     await host.locator('#btnAutoPlaylistPlayed').click();
     assert.equal(await host.locator('#btnAutoPlaylistPlayed').getAttribute('aria-pressed'), 'false');
     await host.locator('#btnStopBroadcast').click();
@@ -467,9 +478,11 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await host.locator('#btnAdvanceNext').click(); // Now Playing = A, Pre-cue = B2
     await host.waitForFunction((a) => window.__aiuDeck.getState().nowPlaying && window.__aiuDeck.getState().nowPlaying.songUuid === a, A);
     // Swap YouTube into Pre-cue / Up Next so arranged order is: Now Playing = A, Up Next = yt-YT, Active Queue = [B2, Break Card (placeholder), D]
+    await view('queue');
     await host.locator('#queueListContainer .playlist-row').filter({ hasText: 'YouTube' }).first().locator('button[data-action="swap-up-next"]').click();
     await host.waitForFunction((yt) => window.__aiuDeck.getState().preCue && window.__aiuDeck.getState().preCue.songUuid === 'yt-' + yt, YT);
 
+    await view('party');
     await host.locator('#btnCaptureStableQueue').click();
     assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [A, 'yt-' + YT, B2, D]);
     assert.equal((await host.locator('#countPartyPlaylist').textContent()).trim(), '4');
@@ -568,6 +581,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     // Refresh Inbox is ignored while another poll is in flight, so it is pressed until the deck shows what is expected.
     const refreshUntil = async (fn, arg) => {
       for (let i = 0; i < 40; i++) {
+        await view('inbox');
         await host.locator('#v6RefreshInbox').click();
         if (await host.waitForFunction(fn, arg, { timeout: 750 }).then(() => true, () => false)) return;
       }
@@ -575,6 +589,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     };
     // An inbox button press is ignored while a poll is in flight too: press, look for the effect, press again if needed.
     const inboxClick = async (rowText, button, done, arg) => {
+      await view('inbox');
       for (let i = 0; i < 12; i++) {
         const btn = host.locator('.v6-inbox-row').filter({ hasText: rowText }).getByRole('button', { name: button });
         if (await btn.count()) await btn.first().click({ timeout: 3000 }).catch(() => {});
@@ -601,6 +616,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
       .map((n) => window.__aiuDeck.hygieneOwnerKey({ submittedBy: n }))
       .concat(window.__aiuDeck.hygieneOwnerKey({ owner: 'derek', submittedBy: 'Somebody Else' }), window.__aiuDeck.hygieneOwnerKey({}))),
     ['derek', 'derek', 'derek se', '', '', '', '', 'derek', ''], 'owner key: trimmed, @ stripped, spaces collapsed, lower-cased; stand-in names are nobody');
+    await view('inbox');
     await host.locator('#v6AutoApprove').check();
     // Two links from one person in a single burst: the first is taken in, the second is tossed.
     await capture([{ url: songUrl(1), submittedBy: '@Mira' }, { url: songUrl(2), submittedBy: 'mira ' }]);
@@ -625,6 +641,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     ok('1-Track Limit: default ON, 2-link burst toss, duplicate toss, Now-Playing unlock');
 
     // ---- 2-user busy drain: captures that arrive while the inbox is busy are approved as soon as it is free
+    await view('share');
     await host.locator('#v6Connect').click(); // #v6Key still holds the stored host key
     await host.waitForFunction(() => /Live set published/.test(document.querySelector('#v6LiveStatus').textContent));
     await sawStatus('v6InboxStatus', /pending · synced/);
@@ -632,6 +649,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     inboxGate = new Promise((r) => { openGate = r; });
     const heldBefore = inboxHeld;
     for (let i = 0; i < 20 && inboxHeld === heldBefore; i++) {
+      await view('inbox');
       await host.locator('#v6RefreshInbox').click();
       await sleep(250);
     }
@@ -651,6 +669,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     ok('2-user busy drain: Discord captures that arrive during an inbox poll are approved when it ends');
 
     // ---- /inbox sweep with one batched ack, #btnOnePerUser OFF, and the limit enforced again at Approve
+    await view('inbox');
     await host.locator('#v6AutoApprove').uncheck();
     await capture([{ url: songUrl(10), submittedBy: 'Quinn' }]); // waits in the Bot Inbox on this PC
     await inboxRowsAre(1);
@@ -674,6 +693,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.match(afterSweep, /Track b006[\s\S]*Rosa[\s\S]*Track b009[\s\S]*Sami[\s\S]*Suno song · b00ab00a[\s\S]*Quinn/);
     assert.doesNotMatch(afterSweep, /Track b007|Track b008|Tess/);
     // OFF: several waiting tracks per person are fine again. A duplicate song is still tossed.
+    await view('queue');
     await host.locator('#btnOnePerUser').click();
     assert.deepEqual(await toggleState(), ['false', 'off', '1-Track Limit: OFF', 'off', false]);
     const second = await W.call('/inbox/ingest', { items: [{ url: songUrl(11), submittedBy: 'Rosa' }] }, KEY);
@@ -685,6 +705,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await inboxRowsAre(6); // Rosa x2, Sami, Quinn, Uma x2
     assert.deepEqual(subKeys(), [sid[0], sid[3], second.body.accepted[0].id].sort(), 'with the limit OFF Rosa\'s second request stays');
     // Back ON. Both of Rosa's requests are still only waiting, so the first one approved gets the slot ...
+    await view('queue');
     await host.locator('#btnOnePerUser').click();
     assert.deepEqual(await toggleState(), ['true', 'on', '1-Track Limit: ON', 'on', true]);
     await inboxClick('Track b006', 'Approve', (u) => window.__aiuDeck.getState().tracks.some((t) => t.songUuid === u && t.status === 'queued') && !document.querySelector('#v6InboxList').textContent.includes('Track b006'), H(6));
@@ -794,6 +815,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await sawStatus('v6InboxStatus', /^Queue not saved\. Submission retained; retry\.$/);
     failQueue = false;
     assert.equal(await host.evaluate(() => window.__aiuDeck.hasWaitingSlot('yara')), true, 'while her row is queued she has a waiting track');
+    await view('queue');
     await host.locator('#queueListContainer .playlist-row').filter({ hasText: 'Track b020' }).first().locator('button[data-action="play-now"]').click();
     await nowPlayingIs(H(32));
     assert.ok((await host.locator('#v6InboxList').innerText()).includes('Track b020'), 'the request is still listed until its acknowledgement goes through');
@@ -811,6 +833,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await inboxClick('Track b020', 'Approve', () => !document.querySelector('#v6InboxList').textContent.includes('Track b020'));
     assert.deepEqual(subKeys(), []);
     assert.deepEqual(publishedShort(), ['short-aiuSlowDup01'], 'the row is in the published set while its lookup is pending');
+    await view('party');
     await host.locator('#btnCaptureStableQueue').click(); // the Party Playlist takes the waiting row in under its short link
     const partyKeys = () => host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => String(e.key)));
     assert.ok((await partyKeys()).some((k) => k.includes('/s/aiuSlowDup01')), 'captured under its short link: ' + JSON.stringify(await partyKeys()));
@@ -889,10 +912,12 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     ackGate = new Promise((r) => { openJan = r; });
     for (let i = 0; i < 12 && !ackHeld; i++) {
       const approveJan = host.locator('.v6-inbox-row').filter({ hasText: 'Track b02e' }).getByRole('button', { name: 'Approve' });
+      await view('inbox');
       if (await approveJan.count()) await approveJan.first().click({ timeout: 3000 }).catch(() => {});
       for (let j = 0; j < 15 && !ackHeld; j++) await sleep(100);
     }
     assert.ok(ackHeld >= 1, 'the approval is waiting for the Worker');
+    await view('inbox');
     await host.locator('#v6AutoApprove').check();
     await capture([{ url: songUrl(47), submittedBy: 'Kay' }]);
     await host.waitForFunction(() => document.querySelector('#v6InboxList').textContent.includes('Suno song · b02fb02f'));
@@ -922,6 +947,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await refreshUntil((want) => document.getElementById('hygieneTossCount').textContent.trim() === want, 'Tossed: ' + (tossedSoFar + 1));
     for (let i = 0; i < 40 && subKeys().length; i++) await sleep(100);
     assert.deepEqual(subKeys(), [], 'the retry took it out of the Worker inbox');
+    await view('inbox');
     await host.locator('#v6RefreshInbox').click();
     await sleep(400);
     assert.equal(await tossCount(), 'Tossed: ' + (tossedSoFar + 1), 'counted once, however often it was swept');
@@ -941,21 +967,25 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
     // ---- Reset: the toss count goes back to 0, the 1-Track Limit choice stays
     //      A toss that is still waiting for the Worker when Reset is pressed belongs to the old night.
+    await view('queue');
     await host.locator('#btnOnePerUser').click(); // OFF: Ana's next request is kept ...
     const ana3 = await W.call('/inbox/ingest', { items: [{ url: songUrl(36), submittedBy: 'Ana' }] }, KEY);
     assert.equal(ana3.body.accepted.length, 1, JSON.stringify(ana3.body));
     await refreshUntil(() => document.getElementById('v6InboxList').textContent.includes('Track b024'));
+    await view('queue');
     await host.locator('#btnOnePerUser').click(); // ... ON again: approving it now tosses it
     let openAcks;
     ackHeld = 0;
     ackGate = new Promise((r) => { openAcks = r; });
     for (let i = 0; i < 12 && !ackHeld; i++) {
       const approve = host.locator('.v6-inbox-row').filter({ hasText: 'Track b024' }).getByRole('button', { name: 'Approve' });
+      await view('inbox');
       if (await approve.count()) await approve.first().click({ timeout: 3000 }).catch(() => {});
       for (let j = 0; j < 15 && !ackHeld; j++) await sleep(100);
     }
     assert.ok(ackHeld >= 1, 'the toss is waiting for its acknowledgement');
     const nightBefore = [await tossCount(), (await host.evaluate(() => window.__aiuDeck.sessionPlayedUuids())).sort(), await host.evaluate(() => window.__aiuDeck.partyPlaylist().length > 0)];
+    await view('party');
     await host.locator('#btnClearPartyPlaylist').click(); // New / Clear Playlist starts a new night meanwhile
     assert.equal(await tossCount(), 'Tossed: 0');
     ackGate = null;
@@ -969,18 +999,22 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.deepEqual([await tossCount(), (await host.evaluate(() => window.__aiuDeck.sessionPlayedUuids())).sort(), await host.evaluate(() => window.__aiuDeck.partyPlaylist().length > 0)], nightBefore);
     assert.equal(nightBefore[2], true, 'the Party Playlist was not empty here, so this was the full New / Clear path');
     //      The same for a request the inbox check tosses while Reset is pressed.
+    await view('queue');
     await host.locator('#btnOnePerUser').click(); // OFF: kept ...
     const ana4 = await W.call('/inbox/ingest', { items: [{ url: songUrl(41), submittedBy: 'Ana' }] }, KEY);
     assert.equal(ana4.body.accepted.length, 1, JSON.stringify(ana4.body));
     await refreshUntil(() => document.getElementById('v6InboxList').textContent.includes('Track b029'));
+    await view('queue');
     await host.locator('#btnOnePerUser').click(); // ... ON again: the next full check tosses it (Ana still has a track waiting)
     ackHeld = 0;
     ackGate = new Promise((r) => { openAcks = r; });
     for (let i = 0; i < 20 && !ackHeld; i++) {
+      await view('inbox');
       await host.locator('#v6RefreshInbox').click();
       for (let j = 0; j < 8 && !ackHeld; j++) await sleep(100);
     }
     assert.ok(ackHeld >= 1, 'the swept request is waiting for its acknowledgement');
+    await view('queue');
     await host.locator('#btnOnePerUser').click(); // OFF
     await host.locator('#btnReset').click();
     await host.locator('#btnResetConfirm').click();
@@ -1007,6 +1041,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     const heldAt = inboxHeld;
     inboxGate = new Promise((r) => { openInbox = r; });
     for (let i = 0; i < 20 && inboxHeld === heldAt; i++) {
+      await view('inbox');
       await host.locator('#v6RefreshInbox').click();
       await sleep(250);
     }
@@ -1014,6 +1049,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     const ola2 = await W.call('/inbox/ingest', { items: [{ url: songUrl(49), submittedBy: 'Ola' }] }, KEY); // her second: a live deck would toss it
     assert.equal(ola2.body.accepted.length, 1, JSON.stringify(ola2.body));
     acksBefore = acks.length;
+    await view('share');
     await host.locator('#v6Connect').click(); // disconnect: the rest is local
     await host.waitForFunction(() => document.querySelector('#v6Connect').textContent.trim() === 'Connect & publish');
     inboxGate = null;
@@ -1047,6 +1083,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await capture([{ url: songUrl(45), submittedBy: 'Mo' }]);
     await inboxRowsAre(1);
     assert.deepEqual(await rowsOf(H(45)), [], 'Auto-Approve is off: the capture waits');
+    await view('inbox');
     await host.locator('#v6AutoApprove').check();
     await queuedIs(H(45));
     await host.locator('#v6AutoApprove').uncheck();
@@ -1072,6 +1109,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await capture([{ url: 'https://suno.com/song/' + X, submittedBy: 'Hal' }]);
     await inboxRowsAre(1);
     assert.equal(await tossCount(), 'Tossed: 0', 'so a request for that song is taken in');
+    await view('inbox');
     await host.locator('#v6InboxList').getByRole('button', { name: 'Approve' }).click();
     await queuedIs(X);
     await capture([{ url: 'https://suno.com/song/' + W1, submittedBy: 'Gus' }]);
@@ -1094,6 +1132,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     // A failed short link that is retried and turns out to be a song played tonight is tossed too, not queued again.
     W.shortLinks.set('aiuRetry001', X);
     await host.evaluate(() => { document.getElementById('historyDrawer').open = true; });
+    await view('queue');
     await host.locator('#tabFailed').click();
     await host.locator('#historyListContainer button[data-action="retry-failed"][data-id="trk_failed_short"]').click();
     await tossIs(2);
@@ -1120,9 +1159,11 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await capture([{ url: songUrl(24), submittedBy: 'Gus' }]);
     await inboxRowsAre(1);
     assert.equal(await tossCount(), 'Tossed: 2', 'a host replay does not use up the requester\'s slot');
+    await view('inbox');
     await host.locator('#v6InboxList').getByRole('button', { name: 'Reject' }).click();
     await inboxRowsAre(0);
     // New / Clear Playlist starts a new night: the ledger and the count are emptied, and Undo puts them back.
+    await view('party');
     await host.locator('#btnClearPartyPlaylist').click();
     assert.deepEqual([await tossCount(), await host.evaluate(() => window.__aiuDeck.sessionPlayedUuids().length)], ['Tossed: 0', 0]);
     await host.locator('#btnUndo').click();
@@ -1154,6 +1195,7 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.deepEqual(await rowsOf(V1), ['played']);
     await host.evaluate(() => { document.getElementById('historyDrawer').open = true; });
     const v1Played = (await state()).tracks.find((t) => t.songUuid === V1 && t.status === 'played').id;
+    await view('queue');
     await host.locator('#historyListContainer button[data-action="remove"][data-id="' + v1Played + '"]').click();
     await host.waitForFunction((u) => !window.__aiuDeck.getState().tracks.some((t) => t.songUuid === u), V1);
     // In a longer paste it is still skipped ...
@@ -1168,10 +1210,12 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.deepEqual(await rowsOf(V1), ['queued']);
     assert.equal(await tossCount(), 'Tossed: 1', 'a host paste is never counted as a toss');
     // The same holds for a short link pasted on its own: it is not tossed when it turns out to be that song.
+    await view('inbox');
     await host.locator('#v6InboxList').getByRole('button', { name: 'Reject' }).click(); // Ivy's waiting request for X
     await inboxRowsAre(0);
     const xPlayed = (await state()).tracks.filter((t) => t.songUuid === X && t.status === 'played').map((t) => t.id);
     assert.equal(xPlayed.length, 2);
+    await view('queue');
     await host.locator('#historyListContainer button[data-action="add-party-playlist"][data-id="' + xPlayed[0] + '"]').click();
     assert.deepEqual(await host.evaluate(() => window.__aiuDeck.partyPlaylist().map((e) => e.key)), [V1, X]);
     for (const id of xPlayed) await host.locator('#historyListContainer button[data-action="remove"][data-id="' + id + '"]').click();
@@ -1188,11 +1232,13 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     await host.locator('#btnFetchAndSubmit').click();
     await sawStatus('statusText', /^Added 2 track\(s\) from playlist · 1 already in the set or not playable$/);
     assert.deepEqual([await rowsOf(PLAYLIST_SONGS[0]), await rowsOf(PLAYLIST_SONGS[1])], [[], ['queued']]);
+    await view('inbox');
     await host.locator('#v6InboxList').getByRole('button', { name: 'Reject' }).click();
     await inboxRowsAre(0);
     // The replay pass belongs to the paste: a lone short link that could not be looked up then, and is retried
     // later, is judged like any other link.
     const v1Queued = (await state()).tracks.find((t) => t.songUuid === V1 && t.status === 'queued').id;
+    await view('queue');
     await host.locator('#queueListContainer button[data-action="remove"][data-id="' + v1Queued + '"]').click();
     await host.waitForFunction((u) => !window.__aiuDeck.getState().tracks.some((t) => t.songUuid === u), V1);
     await host.locator('#inputSunoUrl').fill('https://suno.com/s/aiuStale001'); // cannot be looked up yet

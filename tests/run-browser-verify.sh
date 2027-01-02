@@ -37,6 +37,8 @@ STATUS=${PIPESTATUS[0]}
 # Broadcast suite: host deck -> viewer stage -> public playlist, against this repo's own Worker code.
 # It needs Playwright. A machine without it gets a loud SKIPPED and a non-zero exit, never a silent pass.
 if node -e "require('playwright')" >/dev/null 2>&1; then
+  PORT="$PORT" timeout "${LIMIT}s" node tests/verify-eclipse.cjs 2>&1 | tee scratch/eclipse.log
+  ECLIPSE_STATUS=${PIPESTATUS[0]}
   PORT="$PORT" timeout "${LIMIT}s" node tests/verify-broadcast-v6.cjs 2>&1 | tee scratch/broadcast-v6.log
   V6_STATUS=${PIPESTATUS[0]}
   [ "$V6_STATUS" = "124" ] && echo "TIMEOUT: broadcast check exceeded ${LIMIT}s" | tee -a scratch/broadcast-v6.log
@@ -50,11 +52,13 @@ if node -e "require('playwright')" >/dev/null 2>&1; then
   [ "$SUNO_STATUS" = "124" ] && echo "TIMEOUT: suno bridge check exceeded ${LIMIT}s" | tee -a scratch/suno-bridge.log
 else
   echo "SKIPPED v6 broadcast, Discord catcher and Suno bridge checks: Playwright is not installed, so stage / playlist / inbox / extensions were NOT verified" | tee scratch/broadcast-v6.log
+  ECLIPSE_STATUS=3
   V6_STATUS=3
   EXT_STATUS=3
   SUNO_STATUS=3
 fi
 [ "$STATUS" != "0" ] && exit "$STATUS"
+[ "$ECLIPSE_STATUS" != "0" ] && exit "$ECLIPSE_STATUS"
 [ "$V6_STATUS" != "0" ] && exit "$V6_STATUS"
 [ "$EXT_STATUS" != "0" ] && exit "$EXT_STATUS"
 exit "$SUNO_STATUS"

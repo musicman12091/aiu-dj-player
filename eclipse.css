@@ -1,0 +1,358 @@
+@font-face{font-family:Inter;src:url(Inter_400Regular.woff);font-weight:400 549;font-display:swap}
+@font-face{font-family:Inter;src:url(Inter_700Bold.woff);font-weight:550 950;font-display:swap}
+@font-face{font-family:Poster;src:url(BarlowCondensed_700Bold_Italic.woff);font-display:swap}
+@font-face{font-family:Mono;src:url(DMMono_400Regular.woff);font-display:swap}
+:root{--edge:#34313f;--fg:#faf8ff;--secondary:#c2bccf;--dim:#aaa4ba;--accent:#f74b6a;--lilac:#baabff;--slab:#14131c;--field:#0d0d14;--b-panel:#191821;--b-line:var(--edge);--b-muted:var(--secondary)}
+:root{--red:#ff3c55;--ink:#090a0c;--rim:#2c2d33;--slab:#131418;--muted:#b5b6c1;--tile:#1e1f25;--b-panel:var(--slab);--b-line:var(--rim);--b-muted:var(--muted);--b-violet:#e392a9;--compact:12px;--pad:20px}
+html:has(.studio),body.studio{background:var(--ink);color:#f8f9fa;font:16px/1.45 Inter,sans-serif;color-scheme:dark}
+body.studio{min-height:100dvh}
+.studio:before,.studio:after,.studio .kintsugi-corner,.offscreen-tool,.studio .deck-header:after,.studio .host-drop-hint,.studio [hidden]{display:none!important}
+.studio :where(button,a,summary){cursor:pointer;touch-action:manipulation}
+.studio button:disabled{cursor:default;opacity:.47!important}
+.studio :is(a,button,input,textarea,summary):focus-visible{outline:2px solid #ff7888!important;outline-offset:2px}
+body.studio .deck-header{padding:0 3%;background:#0d0e11;border:0;border-bottom:1px solid var(--rim);box-shadow:none;z-index:50}
+.studio .deck-header-row{display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1620px;height:76px;flex-wrap:nowrap;padding:0;margin:auto}
+.studio .deck-brand-group{display:flex;align-items:center;gap:16px}
+body.studio .deck-brand-badge{background:url(aiu.svg) left center/contain no-repeat!important;box-shadow:none;border:none!important;margin:0;display:block;font-size:0;line-height:0;width:74px;height:33px;border-radius:0;padding:0}
+.studio .deck-brand-group>div{border-left:1px solid #36373d;padding-left:16px;display:flex;flex-direction:column}
+.studio .deck-brand-group .deck-brand-title{line-height:1.2;font-size:18px;font-weight:700;letter-spacing:-.6px;text-transform:none;text-shadow:none}
+.studio .deck-brand-group .deck-brand-sub{font:12px/1.4 Mono;letter-spacing:0;text-transform:none;text-shadow:none;color:var(--muted)!important}
+.studio .deck-header-actions{width:auto;margin:0;gap:20px;flex-wrap:nowrap}
+.studio .tod{font:15px Mono;letter-spacing:1px;color:#d6d7de}
+body.studio :where(.deck-header,#deckMain,.studio-status) :where(button,#npExternalLink){
+  background:#222328;border:1px solid #383940;box-shadow:none;color:#f5f6f9;border-radius:9px;font:700 14px/1.2 Inter;text-transform:none;letter-spacing:-.24px;min-height:40px;padding:8px 13px;text-shadow:none;align-items:center;justify-content:center;gap:8px;white-space:normal
+}
+body.studio :where(.deck-header,#deckMain,.studio-status) :where(button,#npExternalLink):not(.hidden,[hidden]){display:inline-flex}
+body.studio :where(.deck-header,#deckMain,.studio-status) :where(button,a):hover:not(:disabled){filter:brightness(1.24);border-color:#686973}
+body.studio .deck-header #v6OpenStage{color:#101114;background:#f7f8fa;border-color:white;padding:10px 16px}
+.studio .work-nav{display:flex;align-items:stretch;height:100%;gap:10px}
+body.studio .deck-header .work-nav button{position:relative;border:0;border-bottom:2px solid transparent;margin:0;padding:0 11px;background:none;border-radius:0;color:#a6a7b1;letter-spacing:-.3px;gap:8px}
+body.studio .deck-header .work-nav button[aria-pressed=true]{border-bottom-color:var(--red);color:#fff}
+.studio .work-nav button[aria-pressed=true] svg{color:#ff5269}
+.studio .work-nav [data-count]:after{content:attr(data-count);background:#dd1536;color:white;border-radius:5px;padding:1px 5px;font:12px Mono}
+.studio #goQueue,.studio #goPlayer{display:none!important}
+.studio #deckMain{display:grid;grid-template-columns:minmax(0,1.13fr) minmax(0,1fr);align-items:start;gap:22px;width:94%;max-width:1620px;padding:0;flex:1 0 auto;margin:24px auto;min-width:0}
+.studio #deckMain>div{gap:16px}
+.studio #deckMain :is(.v6-panel,.kintsugi-panel){background:var(--slab);border:1px solid var(--rim);padding:var(--pad);border-radius:16px;box-shadow:0 5px 16px #0002;margin:0}
+.studio #deckMain #nowPlayingSection{padding:0;overflow:hidden}
+.studio #embedWrap,.studio #youtubeWrap{background:#07070a;border:0;border-radius:0}
+.studio #embedWrap:has(#iframePlaceholder:not(.hidden)){height:clamp(248px,21.2vw,390px)}
+.studio #iframePlaceholder{background:linear-gradient(90deg,#04050a9e,transparent 65%),linear-gradient(0deg,#050608a8,transparent 45%),url(assets/eclipse.webp) center 47%/cover;align-items:start;text-align:left;justify-content:center;padding:0 clamp(20px,2.35vw,46px)}
+.studio .picture-label,.studio .lockup span,.studio #titleCard p:first-child{font:700 12px/1.25 Inter;letter-spacing:2px;text-transform:uppercase;color:#f9f7fa}
+.studio .picture-label{position:absolute;top:22px;left:clamp(20px,2.35vw,46px);display:flex;align-items:center;gap:9px}
+.studio .picture-label i{width:8px;height:8px;background:var(--red);border-radius:50%}
+.studio #titleCard{padding:0;background:none;max-width:70%;text-align:left;display:flex;flex-direction:column;align-items:start}
+.studio #cardTitle,.studio .lockup b{font:700 clamp(46px,5vw,88px)/1.05 Inter,sans-serif;text-transform:none;letter-spacing:-.075em;overflow-wrap:anywhere;color:white;margin:0 0 10px -3px;text-shadow:0 2px 24px #08090c75}
+.studio #cardArtist{color:#e3e3ea;font:400 clamp(16px,1.45vw,26px)/1.3 Inter;max-width:100%;letter-spacing:-.035em}
+.studio #cardElapsed{font:20px/1.15 Mono;color:#fff;margin-left:auto}
+.studio #titleCard:after{content:""}
+.studio #titleCard p:first-child,.studio #cardElapsed{position:absolute;bottom:21px;left:clamp(20px,2.35vw,46px)}
+.studio #titleCard p:first-child{font:12px Mono;letter-spacing:.08em;color:#e9e8ef;left:calc(clamp(20px,2.35vw,46px) + 76px);bottom:24px;padding-left:14px;border-left:1px solid #777880}
+.studio #nowPlayingSection:is(.idle,.has-card)>.console-label,.studio #nowPlayingSection:is(.idle,.has-card)>.song-info,.studio #iframePlaceholder:has(#titleCard:not(.hidden)) .lockup,.studio .idle .picture-label{display:none}
+.studio .lockup{display:grid;gap:6px;margin-bottom:12px}
+.studio .lockup span{color:#e1e0e8}
+.studio #deckMain #btnMountFirstTrack{background:#0a0b0dd9;border:1px solid #f2f3f77a;padding:10px 14px;font-size:13px}
+.studio .console-label{display:flex;align-items:center;gap:10px;color:#fff;font:700 16px/1.3 Inter;letter-spacing:-.35px}
+.studio .console-label svg{color:var(--red)}
+.studio #nowPlayingSection>.console-label{margin:var(--pad);text-transform:uppercase;letter-spacing:1px;font-size:13px}
+.studio .console-label small{margin-left:auto;font:12px Inter;color:var(--muted);letter-spacing:0}
+.studio #onAirPill{margin-left:auto;color:#fff!important;border-radius:6px;font:12px Mono;text-transform:uppercase;padding:4px 10px;background:#29292e!important;box-shadow:none;border:1px solid #47474f!important}
+.studio #onAirPill[data-phase=Playing]{background:#cd1536!important}
+.studio .song-info{margin:0 var(--pad) var(--pad)}
+.studio #npTitle{font-size:21px}
+.studio #npArtist,.studio #preCueArtist,.studio #autoText,.studio #sunoSyncStatus{font-size:13px;color:var(--muted);line-height:1.45;letter-spacing:-.12px}
+.studio .cover-art{background:#25262e center/cover;color:#dddce7;border:1px solid #ffffff14;border-radius:8px}
+.studio .sleeve .cover-art-fallback{display:none}
+.studio #nowPlayingSection .transport{display:grid;grid-template-columns:auto auto 1.1fr 1.22fr auto auto;align-items:stretch;gap:8px;margin:0;padding:18px var(--pad);border-bottom:1px solid var(--rim)}
+body.studio #deckMain .transport button{font-size:14px;min-height:48px;min-width:44px;padding:9px 12px;line-height:1.3}
+.studio #deckMain .transport svg{flex:none}
+body.studio #deckMain .transport #btnAdvanceNext{color:white;font-size:16px;background:#df1d3a;border:1px solid #ff425b;letter-spacing:-.5px}
+.studio #btnAdvanceNext svg,.studio #btnStopBroadcast svg{fill:currentColor}
+body.studio #deckMain .transport #btnMarkFailed{color:#f99aab}
+body.studio #deckMain .transport #btnReloadCurrent{font-size:12px}
+.studio #preCueSlot{margin:0;background:none;border:none;border-radius:0;padding:15px var(--pad);gap:14px;display:flex;align-items:center}
+.studio #preCueCoverWrap{width:50px;height:50px}
+.studio #preCueSlot .min-w-0>div{gap:9px}
+.studio #preCueSlot .min-w-0>div>span:first-child{font:700 12px Inter;letter-spacing:.4px;padding:0;color:#ff6578;background:none;border:none}
+.studio #preCueTitle{font-size:16px;letter-spacing:-.4px}
+.studio #deckMain #openLink,.studio #deckMain .row-link{font:400 13px Inter;background:transparent;border:1px solid #3c3d45;color:#e5e5eb;gap:6px;min-height:34px;padding:6px 10px}
+.studio .row-link svg,.studio #openLink svg{width:15px;height:15px}
+.studio #cueLink,.studio #v6CueWrap{margin:0 var(--pad) 14px}
+.studio #cueLink:not(.show-link){display:none}
+.studio #autoRow{margin:0 var(--pad);padding:14px 0 0;border-top:1px solid var(--rim);gap:12px}
+body.studio #deckMain button[data-state]{display:inline-flex;background:none;border:none;padding:0;color:#e8e9ef;gap:8px;min-height:32px;font:700 13px Inter}
+body.studio #deckMain button[data-state]:before{content:"";background:radial-gradient(circle at 9px 50%,white 5px,transparent 6px),#46464f;width:32px;height:18px;flex:none;border-radius:14px}
+body.studio #deckMain button[data-state=on]:before{background:radial-gradient(circle at 23px 50%,white 5px,transparent 6px),#e52b47}
+body.studio #deckMain #btnStageVideoToggle{padding-inline:10px;background:var(--surface-2);color:#fff}
+body.studio #deckMain #btnStageVideoToggle[data-state=on]{background:var(--crimson)}
+body.studio #deckMain #btnStageVideoToggle:before{display:none}
+.studio #autoText{min-width:120px;text-align:right;line-height:1.35;font-size:12px;letter-spacing:0}
+.studio #nowPlayingSection>details{margin:6px var(--pad) 12px;color:var(--muted);font-size:12px}
+.studio #nowPlayingSection>details summary{padding:3px 0}
+.studio .runtime-pill{font:14px Mono;letter-spacing:0;color:var(--muted);background:transparent;box-shadow:none;border:0}
+.studio #addLinkForm{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;margin:14px 0 0}
+.studio #addLinkForm>div:first-child{grid-column:1/-1;align-items:stretch;gap:10px}
+.studio #deckMain :is(input:not([type=checkbox]),textarea){font:14px/1.45 Inter;letter-spacing:-.18px;background:#0c0d10;min-height:42px;color:#fff;border:1px solid #34353e;border-radius:8px;min-width:0;padding:10px 12px}
+.studio #deckMain #inputSunoUrl{height:64px}
+.studio #deckMain #btnFetchAndSubmit{padding:0 18px;background:#f4f4f7;border-color:#fff;color:#101115}
+.studio #deckMain :is(input,textarea)::placeholder{color:#a2a3af}
+.studio #hostDropZone{margin:0;padding:0;border:none;display:flex;align-items:stretch;background:transparent}
+.studio #deckMain #btnChooseAudio{background:none;border:1px dashed #595964;min-height:42px}
+.studio #deckMain #hostDropZone:is(.is-dragover,.drag-over){background:#70253c}
+.studio #deckMain #btnChooseAudio svg{color:#c5c6ce}
+.studio .studio-status{background:#0d0e11;border-top:1px solid var(--rim);min-height:52px;display:flex;align-items:center;gap:20px;padding:6px 3%;color:var(--muted)}
+.studio .studio-status .notices{margin:0 auto 0 0;align-items:center}
+.studio #statusDot{margin:0;width:7px;height:7px;box-shadow:none}
+.studio #statusDot.bg-emerald-400{background:#63e2b2}
+.studio #statusText{font-size:13px;color:#c2c3cd}
+.studio .studio-status :is(#syncChip,.release,#btnReset){padding:0;min-height:32px;box-shadow:none;background:none;border:0;font:12px Mono;color:#b3b4be;text-transform:none}
+.studio .studio-status #btnReset{padding-left:18px;border-left:1px solid var(--rim);border-radius:0}
+.studio #deckMain #activePlaylistSection{gap:0;padding:0}
+.studio #activePlaylistSection>div:first-of-type{display:flex;align-items:stretch;flex-direction:column;gap:9px;padding:var(--pad);padding-bottom:12px;border-color:var(--rim)}
+.studio #activePlaylistSection>div:first-of-type>div{gap:12px}
+.studio #deckMain :is(#activePlaylistSection,#partyPlaylistSection) h2,.studio #v6Side h2{font:700 23px/1.3 Inter;text-transform:none;letter-spacing:-1px}
+.studio :is(#countQueued,#countPartyPlaylist,#sunoBridgeBadge){font:14px Mono;color:white;background:#2c2e35;border:1px solid #393b43;border-radius:7px;padding:3px 8px}
+.studio #queueLabel{margin-left:auto;display:inline-flex;align-items:center;gap:6px;color:var(--muted);text-transform:none;font:13px Inter}
+.studio #queueLabel svg{width:16px}
+.studio #hygieneTossCount{font:13px Inter}
+.studio #playlistTotalRuntime{font:14px Mono;padding:0;color:#fff}
+.studio #deckMain #btnCopyList{margin-left:auto;min-height:36px;font-size:13px}
+.studio #queueListContainer{margin:0;padding:0;max-height:max(405px,calc(100dvh - 380px));min-height:320px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#41424a transparent}
+.studio #queueListContainer>div:not(.compact),.studio #partyPlaylistContainer>div:not(.party-playlist-row),.studio #v6InboxList>p{display:grid;align-content:center;justify-items:center;gap:18px;min-height:280px;background:none;border:none;padding:12px 24px;font:14px/1.6 Inter;text-align:center;color:var(--muted)}
+.studio #queueListContainer>div:not(.compact):before{content:"";width:72px;height:72px;background:center/cover url(assets/eclipse.webp);background-position:75% 50%;border-radius:50%;border:1px solid #393943}
+.studio #queueListContainer .compact{margin:0;display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:10px 13px;background:transparent;border:none;border-bottom:1px solid #282a30;border-radius:0;padding:15px var(--pad)}
+.studio #queueListContainer .compact:hover,.studio #queueListContainer .compact.show-tools{background:#191a1f}
+.studio #queueListContainer .compact:last-child{border:0}
+.studio .compact .v6-drag{font:20px/1 Inter;color:#a0a1ad;margin:0}
+.studio .compact .row-info{align-items:center;gap:14px}
+.studio .compact .row-info .cover-art{width:48px;height:48px}
+.studio .compact .row-info .min-w-0>div{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:3px}
+.studio .compact .row-info .min-w-0>div>span:first-child{grid-column:1/-1;font:11px Mono;color:#c7c8d4;border:none;background:none;padding:0}
+.studio .compact .row-info p{color:var(--muted);font:13px Inter;line-height:1.4}
+.studio .compact .row-info .min-w-0>div>p{color:white;font:700 16px/1.45 Inter;letter-spacing:-.5px}
+.studio .compact .row-tools{display:flex;gap:8px;align-items:center}
+.studio .compact :is(form,.row-actions,.edit-row){grid-column:2/-1}
+.studio .compact:not(.show-tools) :is(form,.edit-row){display:none}
+.studio #deckMain .compact .row-actions button{font-size:13px;min-height:36px;padding:5px 10px}
+body.studio #deckMain :is([data-action=play-now],.broadcast-button.primary,#btnSendSunoPlaylist){background:#cb1835;color:white;border-color:#ef435b}
+.studio #deckMain .compact .row-actions [data-action=remove]{color:#ff7c8b}
+.studio .compact .edit-row summary{display:none}
+.studio #historyDrawer{background:#17181d;border:0;border-top:1px solid var(--rim);border-radius:0;margin-top:auto}
+.studio #historyDrawer>summary{min-height:56px;margin:0;padding:12px var(--pad)}
+.studio #historyDrawer>summary span{font:13px Inter;text-transform:none;letter-spacing:0;color:#cccdd7}
+.studio #historyDrawer>summary span:first-child{font-weight:700}
+.studio #deckMain #partyPlaylistSection,.studio #deckMain .v6-panel{gap:16px}
+.studio #partyPlaylistSection button{flex:auto}
+.studio #partyPlaylistSection div{min-width:0;flex-wrap:wrap}
+.studio #partyPlaylistSection input{width:100%}
+.studio #v6Side label{font:14px Inter;color:var(--muted)}
+.studio #v6Side .v6-grid label{min-width:0}
+.studio #v6Side label :is(input,textarea){margin-top:6px}
+.studio #v6Side .eyebrow{color:#ff667b;font-size:12px}
+.studio #v6Side input[type=checkbox]{width:18px!important;height:18px;margin:0 8px 0 0;vertical-align:text-bottom;accent-color:var(--red)}
+.studio #v6Side p,.studio #v6Side p.eyebrow{font:14px/1.5 Inter;color:var(--muted);letter-spacing:0;text-transform:none}
+.studio #v6Side .v6-actions button{flex:auto}
+@media(min-width:960px){
+ .studio #deckMain>div:first-child{position:sticky;top:90px}
+ .studio #queueListContainer{flex:1 1 auto}
+}
+@media(max-width:1290px){
+ :root{--pad:16px}
+ .studio #deckMain{gap:16px;width:96%;margin:16px auto}
+ .studio .work-nav{gap:2px}
+ body.studio .deck-header .work-nav button{padding:0 8px;font-size:13px}
+ .studio .deck-header-actions{gap:10px}
+ .studio #nowPlayingSection .transport{grid-template-columns:1fr auto 1.4fr 1.28fr auto auto;gap:6px}
+ body.studio #deckMain .transport button{font-size:13px;padding:7px;gap:5px}
+ .studio #btnStopBroadcast svg,.studio #btnCopyChatLink svg,.studio #btnMarkFailed svg{display:none}
+}
+@media(max-width:1160px){
+ .studio .tod{display:none}
+ .studio #deckMain .transport #btnAdvanceNext{font-size:14px}
+ .studio #deckMain .transport #btnAdvanceNext svg{display:none}
+ .studio #queueLabel{font-size:0}
+ .studio #autoText{flex-basis:100%;text-align:left}
+ .studio #autoRow{gap:6px 15px}
+ body.studio .deck-header .work-nav button{flex-direction:column;gap:5px}
+}
+@media(max-width:959px){
+ .studio .deck-header-row{height:auto;flex-wrap:wrap;padding-top:10px;gap:5px}
+ .studio #deckMain{display:flex;flex-direction:column;align-items:stretch;max-width:790px;width:95%;margin-top:14px}
+ .studio .work-nav{order:4;flex:auto;width:100%;height:56px;justify-content:space-between}
+ .studio #deckMain>div{scroll-margin-top:120px}
+ body.studio .deck-header .work-nav button{flex:1;min-width:0;gap:3px;font-size:12px;padding:2px}
+ .studio .deck-header .work-nav #goPlayer{display:flex!important}
+ .studio .tod{display:block}
+ .studio #queueListContainer{max-height:none}
+ .studio #embedWrap:has(#iframePlaceholder:not(.hidden)){height:clamp(186px,40vw,320px)}
+ .studio #cardTitle,.studio .lockup b{font-size:clamp(40px,8vw,68px)}
+ .studio #cardArtist{font-size:17px}
+ .studio #autoText{flex-basis:auto}
+ body.studio #deckMain button[data-state],.studio #deckMain .row-link,.studio #deckMain #openLink{min-height:40px}
+ .studio .studio-status{position:sticky;bottom:0;z-index:22;min-height:42px;padding-block:4px}
+}
+@media(max-width:650px){
+ :root{--pad:14px}
+ body.studio .deck-header{padding:0 2.5%}
+ .studio .deck-header-row{gap:5px}
+ .studio .deck-brand-group{gap:9px}
+ .studio .deck-brand-group>div{padding-left:9px}
+ .studio .deck-brand-group .deck-brand-title{font-size:15px}
+ .studio .deck-brand-group .deck-brand-sub,.studio .tod,.studio .studio-status :is(#syncChip,.release),.studio .console-label small{display:none}
+ body.studio .deck-brand-badge{width:52px}
+ body.studio .deck-header #v6OpenStage{font-size:12px;padding:7px 10px;gap:6px}
+ body.studio .deck-header .work-nav button{font-size:11px;gap:3px;padding:2px 1px}
+ .studio .work-nav{height:59px}
+ .studio #deckMain{margin:10px auto 18px;gap:10px}
+ .studio #deckMain>div{gap:10px}
+ .studio #deckMain .transport{grid-template-columns:1.1fr .86fr 1.2fr;padding:12px}
+ body.studio #deckMain .transport button{min-height:44px;font-size:13px}
+ body.studio #deckMain .transport #btnAdvanceNext{font-size:15px}
+ .studio #btnStopBroadcast svg,.studio #btnMarkFailed svg{display:block}
+ .studio #deckMain #preCueSlot{gap:8px;padding:12px}
+ .studio #preCueSlot .min-w-0>div{gap:4px;flex-wrap:wrap}
+ .studio #preCueSlot .min-w-0>div>span:first-child{font-size:11px}
+ .studio #preCueTitle{font-size:14px}
+ .studio #preCueArtist{font-size:12px}
+ .studio #preCueRuntime{display:none}
+ .studio #preCueCoverWrap{width:40px;height:40px}
+ .studio #autoRow{padding-top:6px;gap:4px 14px}
+ .studio #autoText{flex-basis:100%}
+ .studio #nowPlayingSection>details{margin-bottom:8px}
+ .studio #addLinkForm{margin:10px 0 0;gap:8px}
+ .studio #deckMain #btnChooseAudio,.studio #deckMain #btnFetchAndSubmit{font-size:12px;padding:8px 9px;gap:5px}
+ .studio #deckMain #inputSunoUrl{height:78px}
+ .studio #addLinkForm>div:first-child{gap:8px}
+ .studio #deckMain #activePlaylistSection h2{font-size:20px}
+ .studio #activePlaylistSection>div:first-of-type>div{gap:7px}
+ .studio #hygieneTossCount{padding:0;font-size:12px}
+ .studio #queueLabel{gap:0}
+ .studio #queueListContainer .compact{gap:10px 6px;padding:12px 10px;grid-template-columns:15px minmax(0,1fr) auto}
+ .studio .compact .row-info{gap:8px}
+ .studio .compact .row-info .cover-art{width:38px;height:38px}
+ .studio .compact .row-info .min-w-0>div>p{font-size:14px}
+ .studio .compact .row-tools{gap:3px}
+ .studio #deckMain .compact .row-link,.studio #deckMain #openLink{padding:6px 8px;font-size:12px}
+ .studio #deckMain .compact .row-link svg{display:none}
+ .studio #deckMain .compact .row-actions button{padding:6px;min-height:40px}
+ .studio .compact :is(form,.row-actions,.edit-row){grid-column:1/-1}
+ .studio #deckMain :is(input:not([type=checkbox]),textarea){font-size:14px}
+ .studio #cardTitle,.studio .lockup b{font-size:clamp(34px,10.7vw,60px);margin-bottom:5px}
+ .studio #cardElapsed{font-size:16px;bottom:16px}
+ .studio #titleCard p:first-child{font-size:11px;left:76px;bottom:18px;padding-left:9px}
+ .studio .picture-label{font-size:11px;top:16px}
+ .studio #cardArtist{font-size:14px}
+ .studio #deckMain #btnMountFirstTrack{font-size:12px;min-height:38px;padding:8px}
+ .studio .lockup span{font-size:11px}
+}
+body.studio .deck-header .work-nav button{box-shadow:none}
+body.studio #deckMain .transport #btnCopyChatLink{font-size:13px;white-space:nowrap;padding:7px}
+body.studio .studio-status #btnReset{font:13px Inter;color:#d0d1d8;border-left:1px solid var(--rim);background:none}
+body.studio .studio-status .release{min-height:0}
+.studio #deckMain :is(#btnAutoToggle,#btnStageVideoToggle,#btnOnePerUser){white-space:nowrap}
+.studio #deckMain #preCueSlot:has(#openLink:not([hidden])) #preCueRuntime{display:none}
+.studio #deckMain #preCueSlot:has(#openLink:not([hidden])) #preCueArtist{letter-spacing:-.1px}
+.studio #deckMain .row-info .track-runtime{font-size:13px}
+.studio #deckMain .compact .row-tools button{cursor:pointer}
+.studio #queueListContainer>div:not(.compact){min-height:100%;margin:0 auto}
+.studio #deckMain .compact.show-tools .row-link{border-color:#b54c60;color:#ffb0bb}
+body.studio #deckMain .compact .row-actions button[data-action="remove"]{color:#ff788c}
+body.studio #deckMain #btnPauseResume{min-width:82px}
+.studio #cardElapsed{white-space:nowrap}
+.studio #deckMain #nowPlayingSection:has(#titleCard:not(.hidden)) .picture-label{display:flex}
+.studio #cardTitle{max-width:100%;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.studio #titleCard:has(.long-title) #cardTitle{font-size:clamp(26px,3.2vw,55px);letter-spacing:-.05em}
+.studio #addTrackSection .console-label{font-size:18px;letter-spacing:-.5px}
+body.studio #deckMain input#inputArtistName{width:100%}
+@media(min-width:960px){
+ .studio #deckMain{grid-template-columns:minmax(0,1.17fr) minmax(0,1fr)}
+
+ .studio #activePlaylistSection{flex:1}
+ .studio #deckMain .transport button{min-width:0}
+}
+@media(min-width:1291px) and (max-width:1400px){
+ body.studio #deckMain .transport button{padding:9px}
+}
+@media(max-width:1290px){
+ body.studio #deckMain .transport #btnPauseResume{min-width:0}
+ .studio #deckMain .transport #btnCopyChatLink{white-space:normal}
+ body.studio .deck-header .work-nav button{padding:0 6px}
+}
+@media(max-width:1090px){
+ .studio #deckMain .transport #btnCopyChatLink{white-space:normal!important}
+ .studio #deckMain .transport #btnAdvanceNext{font-size:14px!important}
+ .studio .deck-header-row{gap:9px}
+ .studio #deckMain .compact .row-tools{gap:0}
+ .studio #deckMain .compact .row-info{gap:9px}
+}
+@media(max-width:650px){
+ body.studio #deckMain .transport #btnCopyChatLink{white-space:normal;font-size:12px}
+ .studio #titleCard:has(.long-title) #cardTitle{font-size:26px}
+ .studio #titleCard p:first-child{left:90px}
+ .studio #deckMain #btnFetchAndSubmit svg{display:none}
+ body.studio .deck-header .work-nav button{padding:2px 1px}
+ .studio #queueListContainer>div:not(.compact){min-height:270px}
+}
+.studio #titleCard{width:70%}
+.studio #cardTitle{width:100%;max-width:100%;letter-spacing:-.064em}
+.studio #cardElapsed{width:68px}
+.studio #titleCard p:first-child{left:calc(clamp(20px,2.35vw,46px) + 85px)}
+.studio #deckMain #btnCopyList{border-radius:9px}
+.studio #deckMain #historyDrawer>summary span{font-size:12px;letter-spacing:.2px}
+.studio .studio-status :is(#syncChip,.release){display:inline-flex;align-items:center;min-height:0}
+.studio .studio-status{position:sticky;bottom:0;z-index:26}
+.studio #deckMain .compact:has(.track-runtime:not(:empty)) .track-runtime{flex:0 1 auto}
+@media(max-width:650px){
+ .studio #titleCard p:first-child{left:95px}
+ .studio .studio-status :is(#syncChip,.release){display:none}
+ .studio #preCueSlot .min-w-0>div>span:first-child{font-size:10px}
+ .studio #preCueTitle{font-size:13px}
+ .studio #preCueSlot #preCueArtist{font-size:12px}
+ .studio #deckMain #openLink svg{display:none}
+ .studio #deckMain #openLink{font-size:12px}
+ .studio .work-nav{padding-bottom:0}
+ .studio #deckMain>div{scroll-margin-top:122px}
+ .studio .studio-status{gap:6px}
+ .studio .studio-status .notices{min-width:0}
+}
+@media(max-width:360px){
+ .studio #preCueCoverWrap{display:none}
+ .studio .deck-brand-group .deck-brand-title{font-size:12px}
+ .studio #deckMain .transport #btnCopyChatLink{font-size:11px}
+ .studio #deckMain #preCueArtist{font-size:11px}
+ .studio .deck-header #v6OpenStage svg{display:none}
+ .studio #queueLabel{display:none}
+ .studio #autoRow{gap:6px}
+ body.studio #deckMain button[data-state]{font-size:12px}
+}
+@media(max-height:820px) and (min-width:960px){
+ :root{--pad:14px}
+ .studio .deck-header-row{height:62px}
+ .studio #deckMain{margin:14px auto}
+ .studio #deckMain>div{gap:12px}
+ .studio #embedWrap:has(#iframePlaceholder:not(.hidden)){height:max(210px,29vh)}
+ .studio #iframePlaceholder{background-size:cover,cover,auto 109%;background-repeat:no-repeat;background-color:#090d0e;background-position:right 32%}
+ .studio #cardTitle,.studio .lockup b{font-size:clamp(45px,4vw,62px)}
+ .studio #nowPlayingSection .transport{padding-block:12px}
+ .studio #preCueSlot{padding-block:9px}
+ .studio #autoRow{padding-top:6px}
+ .studio #nowPlayingSection>details{margin-block:1px 6px}
+ .studio #addLinkForm{margin-top:9px;gap:7px}
+ .studio #deckMain #inputSunoUrl{height:53px}
+ .studio .studio-status{min-height:39px;padding-block:2px}
+ .studio #queueListContainer{max-height:max(340px,calc(100dvh - 320px))}
+ .studio #queueListContainer .compact{padding-block:11px}
+ .studio #deckMain>div:first-child{top:72px}
+}
+
+/* History actions and the Bridge switches need opaque, high-contrast surfaces. */
+body.studio #deckMain #historyListContainer button{background:#292a34!important;color:#faf8ff!important}
+body.studio #deckMain #partyPlaylistSection button[data-state]{background:#1e1f25;padding:5px 9px}
+.studio #undoBar{bottom:calc(62px + env(safe-area-inset-bottom))}
+.studio #deckToast{pointer-events:none;bottom:calc(120px + env(safe-area-inset-bottom))}
+@media(min-width:960px){
+ .studio #deckMain>div:nth-child(2):has(#activePlaylistSection:not(.offscreen-tool)){align-self:start}
+ .studio #activePlaylistSection{min-height:0;max-height:max(520px,calc(100dvh - 164px))}
+ .studio #queueListContainer{min-height:130px}
+ .studio #historyDrawer{max-height:42vh;overflow:auto;flex-shrink:0}
+}

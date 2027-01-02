@@ -1,0 +1,46 @@
+.stage-page .stage-canvas{background:linear-gradient(#08090ee3,#09090cf0),url(assets/eclipse.webp) center/cover}
+.stage-page .stage-header{border-color:#ffffff35;gap:1cqw}
+.stage-header .brand-mark{background:url(aiu.svg) center/contain no-repeat;width:6cqw;height:4cqw;clip-path:none;font-size:0}
+.stage-header strong{font-size:2cqh;letter-spacing:.18em;border-left:1px solid #ffffff63;padding-left:1.2cqw}
+.stage-header .status{color:white;display:inline-flex;align-items:center;gap:1cqw;font-size:1.95cqh;letter-spacing:.16em}
+.stage-header .status:before{content:'';width:1cqh;height:1cqh;border-radius:50%;background:#ff3850}
+.stage-info .eyebrow,.stage-rail h2{color:#f8f8ff;letter-spacing:.19em}
+.stage-info .eyebrow{display:flex;align-items:center;gap:1cqw}
+.stage-info .eyebrow:before{content:'';display:inline-block;width:3cqw;height:.45cqh;background:#ff3451}
+.stage-info .artist{color:#e3e3ec}
+.stage-info h1{font-weight:700;letter-spacing:-.068em;line-height:1.12}
+.stage-next article{background:#ffffff09;border-color:#ffffff22}
+.stage-next article:first-child{background:#ff436312;border-color:#ff5c7180}
+.stage-next article:has(img[src$="icon-512.png"]):before{color:#eee}
+.stage-rail{border-color:#ffffff35}
+.stage-page .stage-art[src$="icon-512.png"]{content:url(assets/eclipse.webp);object-position:86% 50%}
+@media(orientation:landscape),(min-width:701px){
+ .stage-info h1{font-size:7.8cqh}
+ .stage-rail h2{margin-bottom:1.4cqh}
+}
+@media(orientation:portrait) and (max-width:700px){
+ .stage-page .stage-header{gap:2.5vw}
+ .stage-header .brand-mark{width:14vw;height:7vw}
+ .stage-header strong,.stage-header .status{font-size:3vw}
+ .stage-info:has(.stage-lyrics:empty){justify-content:start;padding:2vh 0}
+ .stage-info:has(.stage-lyrics:empty) h1{font-size:10vw}
+ .stage-art[src$="icon-512.png"]{object-fit:cover;width:100%}
+}
+.stage-page .stage-next article{background:#111219d9;border-color:#ffffff29}
+.stage-page .stage-next article:first-child{background:#2c121ae0;border-color:#fe5569a6}
+.stage-page .stage-next img{border-radius:.65cqh}
+.stage-header strong{color:#f4f4f6}
+@media (orientation:portrait) and (max-width:700px){
+ .stage-page .stage-header .brand-mark{font-size:0}
+ .stage-art[src$="icon-512.png"]{height:23vh;object-position:65% 48%!important}
+}
+body.stage-page #stageArt[src$="icon-512.png"]{content:url(assets/eclipse.webp);object-position:86% 50%}
+@media(orientation:portrait) and (max-width:700px){
+ body.stage-page #stageArt[src$="icon-512.png"]{height:34dvh;object-position:83% center!important}
+ .stage-page .stage-main:has(.stage-lyrics:not(:empty)) #stageArt[src$="icon-512.png"]{height:23dvh}
+}
+
+/* broadcast.css owns both columns. Image/video and fallback art share the left slot. */
+@media (orientation:landscape),(min-width:701px){
+  body.stage-page #stageArt[src$="icon-512.png"]{object-fit:cover;aspect-ratio:1}
+}

@@ -1,5 +1,5 @@
 /* Real-Chromium end-to-end verification of tools/suno-playlist-bridge + index.html Live Suno Playlist Sync (v6.1.2, deck contract v15):
-    0. Repo & Desktop parity guard: 0 diffs vs 4ae3da1 in tools/discord-link-catcher/ and worker/; Desktop\AIU-Suno-Bridge SHA-256 parity (7 files).
+    0. Repo & Desktop parity guard: 0 diffs vs 5d6f65c in tools/discord-link-catcher/ and worker/; Desktop\AIU-Suno-Bridge SHA-256 parity (7 files).
     1. Pre-existing Host Deck tab auto-injection without tab reload (#btnSendSunoPlaylist enabled, Bridge: Suno Ready, v15 handshake).
     2. Mock logged-in suno.com tab (window.Clerk.session.getToken() + ajs_anonymous_id) + mock https://studio-api.prod.suno.com endpoints:
        verifies Authorization: Bearer, Browser-Token, Device-Id, and 0 stored tokens in chrome.storage or deck localStorage.
@@ -58,9 +58,9 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
 
 (async () => {
   // ---- Guard 0: 0 diffs in tools/discord-link-catcher/ and worker/, plus Desktop\AIU-Suno-Bridge SHA-256 parity
-  const diff = execFileSync('git', ['diff', '4ae3da1', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
+  const diff = execFileSync('git', ['diff', '5d6f65c', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
   const status = execFileSync('git', ['status', '--porcelain', '--', 'tools/discord-link-catcher/', 'worker/'], { cwd: REPO, encoding: 'utf8' });
-  assert.equal(diff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 4ae3da1');
+  assert.equal(diff, '', 'tools/discord-link-catcher/ and worker/ must have 0 diffs vs 5d6f65c');
   assert.equal(status, '', 'tools/discord-link-catcher/ and worker/ must have 0 dirty/untracked files');
   const extFiles = readdirSync(EXT).sort();
   assert.deepEqual(extFiles, ['README.md', 'background.js', 'content-deck.js', 'core.js', 'manifest.json', 'popup.html', 'popup.js'], 'the bridge is exactly 7 files');
@@ -289,6 +289,7 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
     const deck = await ctx.newPage();
     deck.on('pageerror', (e) => errors.push('deck: ' + e.message));
     await deck.goto(BASE + '?preexisting=1', { waitUntil: 'domcontentloaded' });
+    await deck.locator('[data-view=party]').click();
     await until(deck, () => !!window.__aiuDeck);
     // Everything the deck sends to and hears from the bridge, for the checks below.
     await deck.evaluate(() => {
