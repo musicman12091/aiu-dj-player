@@ -31,17 +31,17 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
 
 (async () => {
   // ---- Static & repo guard: 0 diffs in the two extensions under tools/ (worker/ is not frozen: Worker 3.7.0 adds
-  //      the remote bus), sw.js v17, 0 backdrop-filter
+  //      the remote bus), sw.js v18, 0 backdrop-filter
   const FROZEN = ['tools/discord-link-catcher/', 'tools/suno-playlist-bridge/'];
   const frozenDiff = execFileSync('git', ['diff', '5d6f65c', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
   const frozenStatus = execFileSync('git', ['status', '--porcelain', '--'].concat(FROZEN), { cwd: REPO, encoding: 'utf8' });
   assert.equal(frozenDiff, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 diffs vs 5d6f65c');
   assert.equal(frozenStatus, '', 'tools/discord-link-catcher/ and tools/suno-playlist-bridge/ must have 0 untracked/dirty files');
   assert.match(readFileSync(join(REPO, 'worker/src/index.js'), 'utf8'), /const VERSION = '3\.7\.0';/);
-  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v17';/);
+  assert.match(readFileSync(join(REPO, 'sw.js'), 'utf8'), /const CACHE = 'aiu-deck-shell-v18';/);
   const deckOutsideTw = readFileSync(join(REPO, 'index.html'), 'utf8').replace(/<style id="tailwind-compiled">[\s\S]*?<\/style>/, '');
   assert.doesNotMatch(deckOutsideTw, /backdrop-filter|-webkit-backdrop-filter|backdrop-blur/i);
-  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/, Worker 3.7.0, sw.js v17, 0 backdrop-filter blur');
+  ok('0 diffs in tools/discord-link-catcher/ and tools/suno-playlist-bridge/, Worker 3.7.0, sw.js v18, 0 backdrop-filter blur');
 
   const W = await loadWorker(REPO);
   // CHROME=/path/to/chrome wins; otherwise Playwright's own browser, then the installed Google Chrome.
@@ -226,6 +226,53 @@ const ok = (name) => { passed.push(name); console.log('PASS ' + name); };
     assert.match(await stage.locator('#stageLyrics').textContent(), /Line two/);
     st = await state();
     assert.deepEqual([st.tracks.find((t) => t.songUuid === D).hostLyricsOverride, st.tracks.find((t) => t.songUuid === D).lyrics], [true, 'Line one\nLine two\nLine three']);
+    // ---- long titles step down in size: whole title visible, lyrics keep their height, nothing moves
+    const SHORT_TITLE = 'WORMHOLE MAMMOTH WARMUPS'; // 24 chars, wide enough to wrap to 2 lines at both sizes
+    const LONG_TITLE = 'My demons write the nightmares, My Conscience Holds the Pen';
+    const setStageTitle = async (title) => {
+      await host.locator('#v6Title').fill(title);
+      await host.locator('#v6Apply').click();
+      await stage.waitForFunction((want) => document.querySelector('#stageTitle').textContent === want, title);
+    };
+    const measureTitle = () => stage.evaluate(() => {
+      const h1 = document.querySelector('#stageTitle'), cs = getComputedStyle(h1), info = document.querySelector('.stage-info').getBoundingClientRect();
+      const main = document.querySelector('.stage-main').getBoundingClientRect(), px = parseFloat(cs.fontSize);
+      return {
+        len: h1.dataset.len || '', titlePx: px, linePx: parseFloat(cs.lineHeight) || px * 1.12,
+        scrollH: h1.scrollHeight, clientH: h1.clientHeight, lyricsH: document.querySelector('#stageLyrics').clientHeight,
+        rects: [info.left, info.top, info.width, info.height, main.left, main.top, main.width, main.height].map((n) => Math.round(n * 100) / 100),
+        sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight, iw: innerWidth, ih: innerHeight
+      };
+    });
+    for (const [w, h] of [[1280, 720], [412, 915]]) {
+      const at = ' at ' + w + 'x' + h + ': ';
+      await stage.setViewportSize({ width: w, height: h });
+      await sleep(300);
+      await setStageTitle(SHORT_TITLE);
+      const short = await measureTitle();
+      assert.ok(short.len === '' && short.clientH >= short.linePx * 1.5 && short.clientH < short.linePx * 2.5, 'the 24-char baseline title is untiered and takes 2 lines' + at + JSON.stringify(short));
+      await setStageTitle(LONG_TITLE);
+      const long = await measureTitle();
+      assert.equal(long.len, 'long', 'a 59-char title gets the long tier' + at + JSON.stringify(long));
+      assert.ok(long.scrollH <= long.clientH + 2, 'the long title is not clipped' + at + JSON.stringify(long));
+      assert.ok(long.lyricsH >= short.lyricsH, 'the long title does not take lyric height' + at + JSON.stringify({ short, long }));
+      assert.deepEqual(long.rects, short.rects, '0 drift of .stage-main / .stage-info between a short and a long title' + at);
+      assert.ok(long.sw <= long.iw && long.sh <= long.ih, 'no stage overflow with a long title' + at + JSON.stringify(long));
+      if (w === 412) assert.ok(long.titlePx >= 22, 'the long title stays readable on a phone: ' + JSON.stringify(long));
+      // the tier is written with the title text, never per tick
+      const writes = await stage.evaluate(() => new Promise((resolve) => {
+        let n = 0; const mo = new MutationObserver((list) => { n += list.length; });
+        mo.observe(document.querySelector('#stageTitle'), { attributes: true, childList: true, characterData: true, subtree: true });
+        setTimeout(() => { mo.disconnect(); resolve(n); }, 900);
+      }));
+      assert.equal(writes, 0, 'no title DOM writes while the title is unchanged' + at);
+      if (w === 1280) await stage.screenshot({ path: join(SHOTS, 'v6-stage-longtitle-1280x720.png') });
+      else await stage.screenshot({ path: join(SHOTS, 'v6-stage-longtitle-412x915.png') });
+    }
+    await setStageTitle('Live title override');
+    assert.equal(await stage.evaluate(() => document.querySelector('#stageTitle').hasAttribute('data-len')), false, 'a short title clears the tier');
+    ok('long stage titles auto-scale: unclipped, lyric height kept, 0 drift, phone title >= 22px (1280x720 and 412x915)');
+
     await stage.setViewportSize({ width: 1280, height: 720 });
     const box = await stage.locator('.stage-canvas').boundingBox();
     assert.ok(Math.abs(box.width / box.height - 16 / 9) < 0.01 && Math.round(box.width) === 1280, '16:9 at 1280x720');

@@ -40,6 +40,23 @@ body.stage-page #stageArt[src$="icon-512.png"]{content:url(assets/eclipse.webp);
  .stage-page .stage-main:has(.stage-lyrics:not(:empty)) #stageArt[src$="icon-512.png"]{height:23dvh}
 }
 
+/* Long titles step down in size (stage.js sets data-len when the title text changes) so the whole
+   title shows. Each tier's h1 + .artist block stays within the 2-line 7.8cqh block, so the lyrics keep their height. */
+@media(orientation:landscape),(min-width:701px){
+ .stage-info h1[data-len="med"]{font-size:5.5cqh;-webkit-line-clamp:3;line-clamp:3}
+ .stage-info h1[data-len="long"]{font-size:4.4cqh;-webkit-line-clamp:3;line-clamp:3}
+ .stage-info h1[data-len="xlong"]{font-size:3.7cqh;-webkit-line-clamp:4;line-clamp:4}
+ .stage-info h1[data-len]{margin:.14em 0 .06em}
+ .stage-info h1[data-len]+.artist{margin-bottom:.6em}
+}
+@media(orientation:portrait) and (max-width:700px){
+ .stage-page .stage-info h1[data-len="med"]{font-size:clamp(22.5px,6.2vw,34px);-webkit-line-clamp:3;line-clamp:3}
+ .stage-page .stage-info h1[data-len="long"]{font-size:clamp(22.5px,5.5vw,30px);-webkit-line-clamp:3;line-clamp:3}
+ .stage-page .stage-info h1[data-len="xlong"]{font-size:clamp(22.5px,5.5vw,30px);-webkit-line-clamp:4;line-clamp:4}
+ .stage-page .stage-info h1[data-len]{margin:.22em 0 .08em;flex-shrink:0}
+ .stage-page .stage-info h1[data-len]+.artist{margin-bottom:.3em}
+}
+
 /* broadcast.css owns both columns. Image/video and fallback art share the left slot. */
 @media (orientation:landscape),(min-width:701px){
   body.stage-page #stageArt[src$="icon-512.png"]{object-fit:cover;aspect-ratio:1}

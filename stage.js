@@ -99,7 +99,13 @@ function render(s) {
   lastSnapshotSig = sig;
   snapshot=s;
   const t=s.nowPlaying, track=t?.id||'';
-  setText(titleEl, t?.title||'No track loaded');
+  const nextTitle=t?.title||'No track loaded';
+  // Title size tier: written only when the title text itself changed, never per tick.
+  if(setText(titleEl, nextTitle)){
+    const len=nextTitle.trim().length;
+    if(len<=28)delete titleEl.dataset.len;
+    else titleEl.dataset.len=len<=48?'med':len<=84?'long':'xlong';
+  }
   setText(artistEl, t?.artist||'');
   const cover=B.cover(t)||window.Rehearsal?.cover(t)||''; if (cover!==lastArt) {lastArt=cover;image(cover,art)}
   syncStageYt(s);
